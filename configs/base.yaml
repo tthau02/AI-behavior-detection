@@ -1,0 +1,152 @@
+# Base configuration for AI Behavior Detection System (Phase 1)
+# All parameters can be overridden by hardware-specific configs (e.g., configs/rtx3070.yaml).
+
+project_name: AI-Behavior-Detection
+phase: phase_1
+
+paths:
+  raw_data_dir: datasets/raw
+  manifests_dir: datasets/manifests
+  checkpoints_dir: checkpoints
+  outputs_dir: outputs
+  logs_dir: outputs/logs
+  tensorboard_dir: outputs/tensorboard
+  events_dir: outputs/events
+
+dataset:
+  # Phase 1 classes. Add future classes (falling, running, suspected_theft, intrusion, abnormal_behavior)
+  # here or set auto_discover_classes: true without changing source code.
+  classes:
+    - normal
+    - fighting
+  auto_discover_classes: false
+  supported_extensions:
+    - .mp4
+    - .avi
+    - .mov
+    - .mkv
+  train_ratio: 0.70
+  val_ratio: 0.15
+  test_ratio: 0.15
+  seed: 42
+  metadata_file: null
+  # Matches filenames such as cam01_event05__clip01.mp4 or video12_clip_03.mp4 -> source group id
+  source_group_regex: "^(?P<group>.+?)(?:__(?:clip|seg|part)?_?|_(?:clip|seg|part)_?)\\d+$"
+  imbalance_warn_ratio: 2.0
+  deduplicate_by_hash: true
+  skip_corrupted_on_load: true
+
+preprocessing:
+  num_frames: 16
+  image_size: 112
+  resize_short_side: 128
+  channels: 3
+  clip_duration_sec: 2.0
+  pad_mode: repeat_last
+  # Exact Kinetics-400 normalization for torchvision R3D-18
+  mean: [0.43216, 0.394666, 0.37645]
+  std: [0.22803, 0.22145, 0.216989]
+  sampling_strategy: uniform
+
+augmentation:
+  enabled: true
+  random_horizontal_flip_prob: 0.5
+  random_crop_scale_min: 0.8
+  random_crop_scale_max: 1.0
+  color_jitter_enabled: true
+  brightness: 0.15
+  contrast: 0.15
+  saturation: 0.15
+  temporal_jitter: true
+
+model:
+  architecture: r3d_18
+  version: "1.0.0"
+  pretrained: true
+  dropout: 0.2
+  freeze_backbone: false
+  unfreeze_layers: []
+
+training:
+  device: cuda
+  epochs: 30
+  batch_size: 4
+  grad_accum_steps: 4
+  learning_rate: 0.0001
+  weight_decay: 0.01
+  optimizer: adamw
+  loss: cross_entropy
+  use_class_weights: false
+  label_smoothing: 0.0
+  amp_enabled: true
+  amp_dtype: float16
+  grad_clip_norm: 1.0
+  scheduler: cosine
+  warmup_epochs: 2
+  min_lr: 0.000001
+  early_stopping_patience: 7
+  best_metric: macro_f1
+  num_workers: 2
+  pin_memory: true
+  persistent_workers: true
+  seed: 42
+  deterministic: false
+  save_epoch_checkpoints: false
+  epoch_checkpoint_interval: 5
+  auto_retry_on_oom: false
+  oom_fallback_batch_sizes: [2, 1]
+  smoke_test_batches: 0
+
+evaluation:
+  split: test
+  batch_size: 4
+  num_workers: 2
+  alert_class: fighting
+  output_dir: outputs/evaluation
+  amp_enabled: true
+
+inference:
+  device: cuda
+  window_duration_sec: 2.0
+  stride_sec: 1.0
+  confidence_threshold: 0.65
+  uncertain_label: uncertain
+  batch_size: 4
+  amp_enabled: true
+
+realtime:
+  device: cuda
+  clip_duration_sec: 2.0
+  buffer_duration_sec: 4.0
+  max_buffer_frames: 180
+  inference_interval_sec: 0.5
+  confidence_threshold: 0.65
+  uncertain_label: uncertain
+  smoothing_window: 3
+  smoothing_method: prob_average
+  min_consecutive_detections: 2
+  event_cooldown_sec: 10.0
+  alert_classes:
+    - fighting
+  save_event_clips: false
+  event_clip_fps: 15.0
+  reconnect_delay_sec: 2.0
+  max_reconnect_delay_sec: 30.0
+  use_ffmpeg_backend: false
+  display_window: true
+  window_title: "AI Behavior Detection - Realtime"
+  amp_enabled: true
+
+onnx:
+  opset_version: 18
+  dynamic_batch: true
+  atol: 0.001
+  rtol: 0.001
+  output_path: checkpoints/exported/r3d18_behavior.onnx
+  verify_batch_sizes: [1, 2]
+
+logging:
+  level: INFO
+  log_to_file: true
+  log_filename: behavior_detection.log
+  tensorboard_enabled: true

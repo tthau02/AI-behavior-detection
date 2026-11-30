@@ -1,0 +1,23 @@
+# Technical Smoke Test Configuration (SYNTHETIC DATA ONLY - NOT FOR REAL ACCURACY EVALUATION)
+_base_: rtx3070.yaml
+
+model:
+  pretrained: false
+
+training:
+  device: cuda
+  epochs: 2
+  batch_size: 2
+  grad_accum_steps: 2
+  num_workers: 0
+  persistent_workers: false
+  early_stopping_patience: 3
+  smoke_test_batches: 2
+  warmup_epochs: 1
+
+evaluation:
+  batch_size: 2
+  num_workers: 0
+
+logging:
+  tensorboard_enabled: false

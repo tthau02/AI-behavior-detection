@@ -1,0 +1,79 @@
+# Optimized Phase 1 configuration for NVIDIA GeForce RTX 3070 (8GB VRAM) on Windows 10/11
+# CPU: Intel Core i3-12100F | GPU: RTX 3070 8GB | Python 3.11 + PyTorch CUDA
+
+_base_: base.yaml
+
+dataset:
+  classes:
+    - normal
+    - fighting
+  train_ratio: 0.70
+  val_ratio: 0.15
+  test_ratio: 0.15
+  seed: 42
+
+preprocessing:
+  num_frames: 16
+  image_size: 112
+  resize_short_side: 128
+  channels: 3
+  clip_duration_sec: 2.0
+
+model:
+  architecture: r3d_18
+  version: "1.0.0"
+  pretrained: true
+  dropout: 0.2
+  freeze_backbone: false
+  unfreeze_layers: []
+
+training:
+  device: cuda
+  epochs: 30
+  batch_size: 4
+  grad_accum_steps: 4          # Effective batch size = 16 within 8GB VRAM
+  learning_rate: 0.0001
+  weight_decay: 0.01
+  optimizer: adamw
+  loss: cross_entropy
+  amp_enabled: true
+  amp_dtype: float16
+  grad_clip_norm: 1.0
+  scheduler: cosine
+  warmup_epochs: 2
+  early_stopping_patience: 7
+  best_metric: macro_f1
+  num_workers: 2               # Safe default for Intel i3-12100F on Windows spawn
+  pin_memory: true
+  persistent_workers: true
+  seed: 42
+  auto_retry_on_oom: false     # Set true to auto-fallback batch_size 4 -> 2 -> 1 cleanly
+  oom_fallback_batch_sizes: [2, 1]
+  smoke_test_batches: 0
+
+evaluation:
+  split: test
+  batch_size: 4
+  num_workers: 2
+  alert_class: fighting
+
+inference:
+  device: cuda
+  window_duration_sec: 2.0
+  stride_sec: 1.0
+  confidence_threshold: 0.65
+  amp_enabled: true
+
+realtime:
+  device: cuda
+  clip_duration_sec: 2.0
+  max_buffer_frames: 180
+  inference_interval_sec: 0.5
+  confidence_threshold: 0.65
+  smoothing_window: 3
+  min_consecutive_detections: 2
+  event_cooldown_sec: 10.0
+  alert_classes:
+    - fighting
+  save_event_clips: false
+  amp_enabled: true

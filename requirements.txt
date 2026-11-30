@@ -1,0 +1,18 @@
+# Core dependencies for AI Behavior Detection System (Phase 1)
+# IMPORTANT: Install PyTorch CUDA FIRST:
+#   pip install -r requirements-pytorch-cu126.txt
+# Then install this file:
+#   pip install -r requirements.txt
+
+opencv-python>=4.9.0
+numpy>=1.26.0
+scikit-learn>=1.4.0
+matplotlib>=3.8.0
+tensorboard>=2.16.0
+PyYAML>=6.0.1
+tqdm>=4.66.0
+onnx>=1.16.0
+onnxscript>=0.1.0
+onnxruntime>=1.18.0
+pytest>=8.0.0
+pillow>=10.2.0

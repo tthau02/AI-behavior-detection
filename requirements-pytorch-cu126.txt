@@ -1,0 +1,5 @@
+# Install PyTorch + Torchvision with CUDA 12.6 support for NVIDIA RTX 3070 (Windows / Python 3.11)
+# Always install this file BEFORE requirements.txt so pip does not pull CPU-only PyTorch from PyPI.
+--index-url https://download.pytorch.org/whl/cu126
+torch>=2.6.0
+torchvision>=0.21.0

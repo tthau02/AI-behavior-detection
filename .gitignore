@@ -1,0 +1,57 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# IDE
+.vscode/
+.idea/
+
+# Datasets & raw videos (never commit raw surveillance footage or credentials)
+datasets/raw/*
+!datasets/raw/.gitkeep
+!datasets/raw/normal/
+!datasets/raw/fighting/
+datasets/raw/normal/*
+!datasets/raw/normal/.gitkeep
+datasets/raw/fighting/*
+!datasets/raw/fighting/.gitkeep
+datasets/manifests/*
+!datasets/manifests/.gitkeep
+
+# Checkpoints & model exports
+checkpoints/**/*.pth
+checkpoints/**/*.pt
+checkpoints/**/*.onnx
+checkpoints/**/*.onnx.data
+checkpoints/**/*.json
+!checkpoints/.gitkeep
+
+# Outputs, logs, TensorBoard, event clips
+outputs/*
+!outputs/.gitkeep
+
+# Secrets & local env
+.env
+.env.*
+*.secret
+rtsp_credentials.*
+
+# OS
+Thumbs.db
+Desktop.ini
+.DS_Store
