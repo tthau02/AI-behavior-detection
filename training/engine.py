@@ -32,7 +32,7 @@ from data.manifest import DatasetManifest
 from models.base import BaseVideoModel
 from models.checkpoint import load_checkpoint, save_checkpoint
 from models.factory import ModelFactory
-from training.callbacks import EarlyStopping, MetricsLogger
+from training.callbacks import EarlyStopping, MetricsLogger, TrainingStatusTracker
 from utils.metrics import compute_classification_metrics
 from utils.visualization import save_training_charts
 
@@ -152,6 +152,7 @@ class TrainingEngine:
         epoch: int,
         total_epochs: int,
         max_batches: int = 0,
+        status_tracker: TrainingStatusTracker | None = None,
     ) -> tuple[float, float, int]:
         """Execute one training epoch with mathematically exact gradient accumulation."""
         model.train()
@@ -221,6 +222,18 @@ class TrainingEngine:
                 loss=f"{running_loss / max(1, total_samples):.4f}",
                 acc=f"{correct / max(1, total_samples):.3f}",
             )
+            if status_tracker is not None:
+                status_tracker.update(
+                    force=(step_idx == 0 or (step_idx + 1) == total_steps),
+                    status="running",
+                    phase="train",
+                    current_epoch=epoch,
+                    total_epochs=total_epochs,
+                    current_batch=step_idx + 1,
+                    total_batches=total_steps,
+                    live_train_loss=round(running_loss / max(1, total_samples), 6),
+                    live_train_accuracy=round(correct / max(1, total_samples), 6),
+                )
 
         pbar.close()
         avg_loss = running_loss / max(1, total_samples)
@@ -235,6 +248,7 @@ class TrainingEngine:
         epoch: int,
         total_epochs: int,
         max_batches: int = 0,
+        status_tracker: TrainingStatusTracker | None = None,
     ) -> dict[str, Any]:
         """Run validation strictly inside torch.inference_mode() without gradient graph."""
         model.eval()
@@ -280,6 +294,16 @@ class TrainingEngine:
                 all_targets.extend(labels.cpu().tolist())
                 all_preds.extend(preds.cpu().tolist())
                 all_probs.append(probs.cpu().numpy())
+                if status_tracker is not None:
+                    status_tracker.update(
+                        force=(step_idx == 0 or (step_idx + 1) == total_steps),
+                        status="running",
+                        phase="val",
+                        current_epoch=epoch,
+                        total_epochs=total_epochs,
+                        current_batch=step_idx + 1,
+                        total_batches=total_steps,
+                    )
 
         pbar.close()
         probs_np = np.concatenate(all_probs, axis=0) if all_probs else None
@@ -488,6 +512,9 @@ class TrainingEngine:
             tensorboard_enabled=self.config.logging.tensorboard_enabled,
             initial_history=initial_history,
         )
+        status_tracker = TrainingStatusTracker(logs_dir=self.config.paths.logs_dir)
+        run_start_wall = time.perf_counter()
+        dev_info = collect_device_info(self.config.training.device)
 
         total_epochs = int(self.config.training.epochs)
         total_train_batches = 0
@@ -497,6 +524,35 @@ class TrainingEngine:
         overall_peak_vram = 0.0
         best_saved: Path | None = self.best_ckpt_path if self.best_ckpt_path.exists() else None
         latest_saved: Path | None = self.latest_ckpt_path if self.latest_ckpt_path.exists() else None
+
+        status_tracker.update(
+            force=True,
+            status="running",
+            phase="initializing",
+            architecture=model.architecture_name,
+            classes=list(self.manifest.class_mapping.classes),
+            device=str(self.device),
+            gpu_name=dev_info.gpu_name,
+            total_vram_mb=dev_info.total_vram_mb or 0.0,
+            batch_size=batch_size,
+            grad_accum_steps=int(self.config.training.grad_accum_steps),
+            amp_enabled=bool(self.config.training.amp_enabled and self.device.type == "cuda"),
+            current_epoch=start_epoch,
+            epochs_completed=epochs_completed,
+            total_epochs=total_epochs,
+            current_batch=0,
+            total_batches=len(train_loader) if smoke_test_batches <= 0 else min(len(train_loader), smoke_test_batches),
+            best_epoch=best_epoch,
+            best_metric_name=best_metric_name,
+            best_metric_value=None if not np.isfinite(best_metric_val) else round(float(best_metric_val), 6),
+            learning_rate=float(optimizer.param_groups[0]["lr"]),
+            gpu_allocated_mb=0.0,
+            gpu_reserved_mb=0.0,
+            gpu_peak_allocated_mb=0.0,
+            elapsed_sec=0.0,
+            is_synthetic_smoke_test=self.is_synthetic_run,
+            error_message=None,
+        )
 
         extra_meta = {
             "is_synthetic_smoke_test": self.is_synthetic_run,
@@ -519,6 +575,7 @@ class TrainingEngine:
                         epoch=epoch,
                         total_epochs=total_epochs,
                         max_batches=smoke_test_batches,
+                        status_tracker=status_tracker,
                     )
                     total_train_batches += batch_count
 
@@ -529,6 +586,7 @@ class TrainingEngine:
                         epoch=epoch,
                         total_epochs=total_epochs,
                         max_batches=smoke_test_batches,
+                        status_tracker=status_tracker,
                     )
                 except BaseException as exc:
                     if _is_cuda_oom(exc):
@@ -540,8 +598,11 @@ class TrainingEngine:
                             "Hay giam training.batch_size xuong 2 hoac 1 (va tang grad_accum_steps tuong ung) "
                             "hoac bat training.auto_retry_on_oom=true."
                         )
+                        status_tracker.update(force=True, status="failed", error_message=suggestion)
                         logger.error(suggestion)
                         raise CUDAOutOfMemoryError(suggestion) from exc
+                    if not isinstance(exc, KeyboardInterrupt):
+                        status_tracker.update(force=True, status="failed", error_message=str(exc))
                     raise
 
                 current_lr = float(optimizer.param_groups[0]["lr"])
@@ -589,6 +650,27 @@ class TrainingEngine:
                 }
                 metrics_logger.log_epoch(epoch_row)
                 epochs_completed = epoch
+
+                status_tracker.update(
+                    force=True,
+                    status="running",
+                    phase="epoch_done",
+                    current_epoch=epoch,
+                    epochs_completed=epochs_completed,
+                    total_epochs=total_epochs,
+                    best_epoch=best_epoch,
+                    best_metric_value=round(float(best_metric_val), 6),
+                    learning_rate=current_lr,
+                    live_train_loss=round(train_loss, 6),
+                    live_train_accuracy=round(train_acc, 6),
+                    last_val_loss=round(float(val_metrics["val_loss"]), 6),
+                    last_val_accuracy=round(float(val_metrics["accuracy"]), 6),
+                    last_val_macro_f1=round(float(val_metrics["macro_f1"]), 6),
+                    gpu_allocated_mb=vram["allocated_mb"],
+                    gpu_reserved_mb=vram["reserved_mb"],
+                    gpu_peak_allocated_mb=overall_peak_vram,
+                    elapsed_sec=round(time.perf_counter() - run_start_wall, 2),
+                )
 
                 logger.info(
                     "Epoch %02d/%02d | train_loss=%.4f acc=%.4f | val_loss=%.4f acc=%.4f "
@@ -702,6 +784,21 @@ class TrainingEngine:
                     extra_metadata={**extra_meta, "interrupted": True},
                 )
         finally:
+            final_status = (
+                "interrupted"
+                if interrupted
+                else ("early_stopped" if early_stopped else ("completed" if epochs_completed >= total_epochs else status_tracker._state.get("status", "idle")))
+            )
+            status_tracker.update(
+                force=True,
+                status=final_status,
+                phase="done",
+                epochs_completed=epochs_completed,
+                best_epoch=best_epoch,
+                best_metric_value=None if not np.isfinite(best_metric_val) else round(float(best_metric_val), 6),
+                gpu_peak_allocated_mb=overall_peak_vram,
+                elapsed_sec=round(time.perf_counter() - run_start_wall, 2),
+            )
             if metrics_logger.history:
                 save_training_charts(metrics_logger.history, self.config.paths.logs_dir)
             metrics_logger.close()

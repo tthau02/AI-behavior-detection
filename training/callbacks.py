@@ -2,13 +2,48 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from pathlib import Path
+import time
 from typing import Any
 
 from core.logging import get_logger
 from utils.io import save_csv_rows, save_json_atomic
 
 logger = get_logger(__name__)
+
+
+class TrainingStatusTracker:
+    """Persist lightweight live training progress atomically for the local UI dashboard."""
+
+    def __init__(
+        self,
+        logs_dir: str | Path,
+        filename: str = "training_status.json",
+        min_write_interval_sec: float = 1.0,
+    ) -> None:
+        self.status_path = Path(logs_dir) / filename
+        self.status_path.parent.mkdir(parents=True, exist_ok=True)
+        self.min_write_interval_sec = max(0.0, float(min_write_interval_sec))
+        self._last_write_monotonic = 0.0
+        self._state: dict[str, Any] = {
+            "status": "idle",
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }
+
+    def update(self, force: bool = False, **fields: Any) -> None:
+        """Update live status fields and flush atomically (throttled for batch updates)."""
+        self._state.update(fields)
+        self._state["updated_at"] = datetime.now(timezone.utc).isoformat()
+
+        now = time.monotonic()
+        if not force and (now - self._last_write_monotonic) < self.min_write_interval_sec:
+            return
+        self._last_write_monotonic = now
+        try:
+            save_json_atomic(self._state, self.status_path)
+        except Exception as exc:
+            logger.debug("Non-fatal status write error: %s", exc)
 
 
 class EarlyStopping:

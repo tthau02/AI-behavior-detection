@@ -10,6 +10,7 @@ from services.event_bus import (
     WebhookEventPublisher,
 )
 from services.grpc_service import BehaviorDetectionGrpcClient, BehaviorDetectionGrpcServer
+from services.training_dashboard import collect_training_state, create_training_dashboard_app
 
 __all__ = [
     "BehaviorDetectionGrpcClient",
@@ -22,5 +23,7 @@ __all__ = [
     "InMemoryEventBus",
     "MultiCameraOrchestrator",
     "WebhookEventPublisher",
+    "collect_training_state",
     "create_app",
+    "create_training_dashboard_app",
 ]

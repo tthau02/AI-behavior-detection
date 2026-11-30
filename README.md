@@ -69,6 +69,9 @@ The preparation pipeline leaves source videos untouched, detects corrupt and dup
 .\.venv\Scripts\python.exe scripts/train.py --config configs/rtx3070.yaml
 .\.venv\Scripts\python.exe scripts/train.py --config configs/rtx3070.yaml --resume checkpoints/latest/latest_model.pth
 
+# Simple local web UI to monitor training progress (http://127.0.0.1:8080)
+.\.venv\Scripts\python.exe scripts/training_ui.py --open-browser
+
 # Evaluate, predict, run realtime inference, or export ONNX
 .\.venv\Scripts\python.exe scripts/evaluate.py --weights checkpoints/best/best_model.pth
 .\.venv\Scripts\python.exe scripts/predict.py --weights checkpoints/best/best_model.pth --source sample.mp4

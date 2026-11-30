@@ -81,8 +81,15 @@ training:
 Các file đầu ra sau khi huấn luyện:
 - `checkpoints/best/best_model.pth` — Mô hình tốt nhất theo `val_macro_f1`.
 - `checkpoints/latest/latest_model.pth` — Checkpoint epoch gần nhất để resume.
-- `outputs/logs/training_metrics.csv` và `outputs/logs/training_metrics.json`.
+- `outputs/logs/training_metrics.csv`, `outputs/logs/training_metrics.json` và `outputs/logs/training_status.json`.
 - `outputs/logs/training_loss.png`, `validation_loss.png`, `accuracy_chart.png`.
+- **Giao diện Web theo dõi tiến trình train đơn giản (tự làm mới 2 giây, chạy 100% offline)**:
+
+  ```powershell
+  .\.venv\Scripts\python.exe scripts/training_ui.py --open-browser
+  ```
+
+  Truy cập `http://127.0.0.1:8080` để xem thanh tiến độ epoch/batch, biểu đồ Loss/Accuracy/Macro F1, Peak VRAM và log trực tiếp.
 - `outputs/tensorboard/` — Xem trực quan bằng `tensorboard --logdir outputs/tensorboard`.
 
 Đánh giá độc lập trên tập `test`:
