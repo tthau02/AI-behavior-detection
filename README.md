@@ -1,203 +1,105 @@
-# AI Behavior Detection System — Phase 1 (Local PyTorch CUDA)
+# AI Behavior Detection
 
-Hệ thống AI nhận diện hành vi con người qua video, tự huấn luyện và suy luận hoàn toàn **local** bằng PyTorch + CUDA, tối ưu cho GPU **NVIDIA RTX 3070 8GB VRAM** trên **Windows 10/11**.
+A local video analytics toolkit for training and running human behavior classifiers with PyTorch, CUDA, OpenCV, and ONNX Runtime. The default Phase 1 model is R3D-18, configured for `normal` and `fighting` classes and designed to run on Windows with an NVIDIA GPU.
 
-- **Phase 1 Classes**: `normal`, `fighting` (hỗ trợ mở rộng thêm `falling`, `running`, `suspected_theft`, `intrusion`, `abnormal_behavior` chỉ qua cấu hình YAML và thư mục dataset).
-- **Kiến trúc AI mặc định**: 3D ResNet-18 (`torchvision.models.video.r3d_18`, Transfer Learning từ Kinetics-400) thông qua `BaseVideoModel` + `ModelFactory`.
-- **Không dùng Cloud AI**: Không sử dụng OpenAI/Gemini/Claude API, không dùng API Key bên thứ ba, hỗ trợ chạy hoàn toàn offline sau khi đã cài đặt dependency và pretrained weights.
+The system keeps video processing and model inference on the local machine. Predictions are advisory signals for operator review; confidence scores do not establish real-world accuracy. No face recognition or personal identity classification is included.
 
-> **Lưu ý quan trọng về an toàn & đánh giá thực tế**
-> - Hệ thống chỉ tạo tín hiệu cảnh báo hỗ trợ **người vận hành xác minh**, không thay thế quyết định con người và không thực hiện nhận diện khuôn mặt/danh tính.
-> - Điểm `confidence` là xác suất softmax của mô hình, **không đồng nghĩa** với độ chính xác thực tế ngoài hiện trường.
-> - Khả năng nhận diện đánh nhau thực tế chỉ được xác nhận sau khi bạn huấn luyện trên **dataset video thật** và đánh giá trên tập **Test độc lập**.
+## Capabilities
 
----
+- Configuration-driven datasets, class mappings, preprocessing, and training.
+- Video validation, SHA-256 duplicate detection, source-group splitting, and leakage audits.
+- R3D-18 transfer learning, mixed-precision training, checkpoint resume, and independent evaluation.
+- Sliding-window video prediction and realtime webcam, file, or RTSP inference.
+- ONNX export with ONNX Runtime numerical parity checks (CPU & CUDA GPU).
+- Extensible model registry supporting `r3d_18`, `r2plus1d_18`, `swin3d_t`, `x3d_m`, `slowfast_r50`, and `videomae`.
+- Phase 2 probability calibration (Temperature Scaling) and validation-only false-alarm threshold optimization.
+- Optional YOLO + ByteTrack person tracking and interaction cluster ROI cropping (no face/identity recognition).
+- GPU acceleration via ONNX Runtime CUDA, optional TensorRT FP16 engine export, and FFmpeg NVDEC hardware decoding.
+- FastAPI REST/WebSocket, gRPC, EventBus/Message Queue, and Multi-Camera Orchestrator for ASP.NET Core / Angular integration.
 
-## 1. Yêu cầu Phần cứng & Phần mềm
+## Requirements
 
-- **Hệ điều hành**: Windows 10 / 11 (64-bit)
-- **CPU khuyến nghị**: Intel Core i3-12100F trở lên
-- **GPU**: NVIDIA GeForce RTX 3070 (8GB VRAM) hoặc GPU NVIDIA hỗ trợ CUDA
-- **NVIDIA Driver**: Bản mới tương thích CUDA 12.6+ (kiểm tra bằng `nvidia-smi`)
-- **Python**: `3.11.x` (64-bit)
-- **FFmpeg**: Nên cài sẵn trên `PATH` để hỗ trợ giải mã video/RTSP ổn định
+- Windows 10/11, 64-bit
+- Python 3.11
+- NVIDIA GPU and a compatible driver for CUDA workloads; the default `rtx3070.yaml` targets an RTX 3070 with 8 GB VRAM
+- FFmpeg on `PATH` for broader video and stream compatibility
 
----
+CPU execution is available for supported workflows. A CUDA request fails explicitly if CUDA is unavailable.
 
-## 2. Hướng dẫn Cài đặt Chi tiết trên Windows (PowerShell)
+## Quick start
 
-### Bước 1: Kiểm tra Python, NVIDIA Driver và FFmpeg
-
-Mở PowerShell tại thư mục gốc dự án (`AI-Behavior-Detection`):
-
-```powershell
-python --version
-nvidia-smi
-ffmpeg -version
-```
-
-Đảm bảo:
-- `python --version` trả về `Python 3.11.x`.
-- `nvidia-smi` hiển thị `NVIDIA GeForce RTX 3070` và cột `CUDA Version >= 12.6`.
-
-### Bước 2: Tạo và kích hoạt Virtual Environment (`.venv`)
+Run these commands from the repository root in PowerShell:
 
 ```powershell
 python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install --upgrade pip
+.\.venv\Scripts\python.exe -m pip install --upgrade pip
+.\.venv\Scripts\python.exe -m pip install -r requirements-pytorch-cu126.txt
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe scripts/check_gpu.py --require-cuda
 ```
 
-*(Nếu PowerShell chặn chạy script kích hoạt, có thể chạy tạm trong phiên hiện tại: `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass` hoặc gọi trực tiếp `.\.venv\Scripts\python.exe`.)*
+The CUDA PyTorch requirements must be installed before the remaining packages. To use a different supported CUDA build, choose the matching PyTorch installation instructions and avoid replacing it with a CPU-only build.
 
-### Bước 3: Cài đặt PyTorch + Torchvision bản CUDA (BẮT BUỘC cài trước)
+## Dataset
 
-**Không** cài `torch` từ PyPI mặc định vì sẽ cài nhầm bản CPU-only. Cài bản CUDA 12.6 chính thức từ PyTorch:
-
-```powershell
-pip install -r requirements-pytorch-cu126.txt
-```
-
-### Bước 4: Cài đặt các dependency còn lại
-
-```powershell
-pip install -r requirements.txt
-```
-
-### Bước 5: Kiểm tra GPU và CUDA
-
-```powershell
-python scripts/check_gpu.py --require-cuda --test-tensor-op
-```
-
-Kết quả mong đợi phải hiển thị `CUDA Available : True`, tên GPU `NVIDIA GeForce RTX 3070`, `Total VRAM : 8191.5 MB` và `CUDA 3D-Conv FP16 : OK`.
-
----
-
-## 3. Chuẩn bị Dataset Video
-
-Đặt các video thô đã phân loại vào các thư mục theo tên lớp (không cần vẽ bounding box hay keypoints):
+Place labeled videos under `datasets/raw/<class>/`. The default classes are `normal` and `fighting`; configure additional classes in YAML or enable class discovery.
 
 ```text
-datasets/
-└── raw/
-    ├── normal/
-    │   ├── cam01_scene01__clip01.mp4
-    │   └── cam01_scene01__clip02.mp4
-    ├── fighting/
-    │   ├── cam02_event05__clip01.mp4
-    │   └── cam02_event05__clip02.mp4
-    └── metadata.csv   (tùy chọn nhưng RẤT khuyến nghị để tránh data leakage)
+datasets/raw/
+├── normal/
+├── fighting/
+└── metadata.csv  # optional source_group_id mappings
 ```
 
-Hệ thống hỗ trợ `.mp4`, `.avi`, `.mov`, `.mkv`, không bao giờ sửa hay xóa video gốc, tự động lọc video hỏng, phát hiện video trùng lặp bằng SHA-256 và chia tập `train / val / test` (70 / 15 / 15) theo `source_group_id`.
-
-Chạy lệnh chuẩn bị dataset:
+Prepare and audit the dataset before training:
 
 ```powershell
-python scripts/prepare_dataset.py --config configs/rtx3070.yaml
+.\.venv\Scripts\python.exe scripts/prepare_dataset.py --config configs/rtx3070.yaml
 ```
 
-Chi tiết quy tắc tránh data leakage và cách mở rộng class mới xem tại [docs/DATASET_GUIDE.md](docs/DATASET_GUIDE.md).
+The preparation pipeline leaves source videos untouched, detects corrupt and duplicate files, and checks that related source groups do not cross dataset splits. Review the metadata and audit output before training.
 
----
-
-## 4. Huấn luyện, Đánh giá, Suy luận & Xuất ONNX
-
-### 4.1. Chạy Smoke Test kỹ thuật (trên video tổng hợp tạm thời)
-
-Trước khi huấn luyện thật, có thể kiểm tra toàn bộ pipeline CPU/GPU (không tạo checkpoint giả vào `checkpoints/`):
+## Train and run
 
 ```powershell
-python scripts/smoke_test.py --device cuda
+# Technical pipeline check using temporary synthetic videos
+.\.venv\Scripts\python.exe scripts/smoke_test.py --device cuda
+
+# Train or resume from a local checkpoint
+.\.venv\Scripts\python.exe scripts/train.py --config configs/rtx3070.yaml
+.\.venv\Scripts\python.exe scripts/train.py --config configs/rtx3070.yaml --resume checkpoints/latest/latest_model.pth
+
+# Evaluate, predict, run realtime inference, or export ONNX
+.\.venv\Scripts\python.exe scripts/evaluate.py --weights checkpoints/best/best_model.pth
+.\.venv\Scripts\python.exe scripts/predict.py --weights checkpoints/best/best_model.pth --source sample.mp4
+.\.venv\Scripts\python.exe scripts/realtime.py --weights checkpoints/best/best_model.pth --source 0
+.\.venv\Scripts\python.exe scripts/export_onnx.py --weights checkpoints/best/best_model.pth
+
+# Run the test suite
+.\.venv\Scripts\python.exe -m pytest -v
+
+# Phase 2: calibration, model comparison, accelerated ROI prediction, and REST/WS/gRPC service
+.\.venv\Scripts\python.exe scripts/calibrate.py --weights checkpoints/best/best_model.pth --output-weights checkpoints/best/best_model_calibrated.pth
+.\.venv\Scripts\python.exe scripts/compare_models.py --device cuda
+.\.venv\Scripts\python.exe scripts/predict.py --onnx checkpoints/exported/r3d18_behavior.onnx --backend onnx_cuda --roi-tracking --source sample.mp4
+.\.venv\Scripts\python.exe scripts/serve_api.py --config configs/phase2_rtx3070.yaml --weights checkpoints/best/best_model_calibrated.pth --enable-grpc
 ```
 
-Hoặc kiểm tra nhanh vài batch đầu trên dataset thật của bạn trước khi train đầy đủ:
+Inference and resume load model weights from local checkpoints. A first training run with pretrained weights may need network access to download the Kinetics-400 weights if they are not already cached.
 
-```powershell
-python scripts/train.py --config configs/rtx3070.yaml --smoke-test-batches 2 --epochs 1
-```
+## Configuration and documentation
 
-### 4.2. Huấn luyện chính thức (RTX 3070 8GB)
+- `configs/base.yaml` — shared defaults
+- `configs/rtx3070.yaml` — Windows and RTX 3070 training profile
+- `configs/phase2_rtx3070.yaml` — Phase 2 calibration, tracking ROI, NVDEC, acceleration, and service profile
+- `configs/smoke_test.yaml` — temporary synthetic-data checks
+- `docs/ARCHITECTURE.md` — system design and extension points
+- `docs/DATASET_GUIDE.md` — dataset structure, metadata, and leakage prevention
+- `docs/TRAINING_GUIDE.md` — training and checkpoint workflows
+- `docs/INFERENCE_GUIDE.md` — video, realtime, and ONNX usage
+- `docs/PHASE2_GUIDE.md` — Phase 2 calibration, multi-architecture, YOLO+ByteTrack ROI, ORT-CUDA/TensorRT/NVDEC, and REST/WS/gRPC guide
+- `docs/TROUBLESHOOTING.md` — environment and runtime troubleshooting
+- `docs/IMPLEMENTATION_STATUS.md` — Phase 1 & Phase 2 verification status
+- `AGENTS.md` — repository engineering and safety requirements
 
-```powershell
-python scripts/train.py --config configs/rtx3070.yaml
-```
-
-Theo dõi TensorBoard trong một cửa sổ PowerShell khác:
-
-```powershell
-tensorboard --logdir outputs/tensorboard
-```
-
-Tiếp tục huấn luyện (Resume Training) từ checkpoint mới nhất:
-
-```powershell
-python scripts/train.py --config configs/rtx3070.yaml --resume checkpoints/latest/latest_model.pth
-```
-
-Nếu thiếu VRAM hoặc lỗi DataLoader trên Windows:
-
-```powershell
-python scripts/train.py --config configs/rtx3070.yaml --batch-size 2 --num-workers 0
-```
-
-### 4.3. Đánh giá trên tập Test độc lập
-
-```powershell
-python scripts/evaluate.py --weights checkpoints/best/best_model.pth
-```
-
-Kết quả được xuất vào `outputs/evaluation/`: `evaluation_report.json`, `evaluation_summary.csv`, `per_class_metrics.csv`, `classification_report.txt`, `confusion_matrix.png` và các biểu đồ loss/accuracy.
-
-### 4.4. Dự đoán hành vi trên Video MP4 (Offline)
-
-```powershell
-python scripts/predict.py --weights checkpoints/best/best_model.pth --source sample.mp4 --output-video outputs/sample_overlay.mp4 --output-json outputs/sample_prediction.json
-```
-
-### 4.5. Chạy Nhận diện Realtime (Webcam / Video / Camera IP RTSP)
-
-Webcam mặc định (`0`):
-
-```powershell
-python scripts/realtime.py --weights checkpoints/best/best_model.pth --source 0
-```
-
-Camera IP RTSP (lưu ý không lưu mật khẩu RTSP vào Git; hệ thống tự động ẩn credential trong log):
-
-```powershell
-python scripts/realtime.py --weights checkpoints/best/best_model.pth --source rtsp://camera-address/stream --ffmpeg --save-clips
-```
-
-### 4.6. Xuất ONNX và Kiểm chứng Sai số (ONNX Runtime)
-
-```powershell
-python scripts/export_onnx.py --weights checkpoints/best/best_model.pth
-```
-
-### 4.7. Benchmark hiệu năng thực tế trên máy cục bộ
-
-```powershell
-python scripts/benchmark.py --weights checkpoints/best/best_model.pth --onnx checkpoints/exported/r3d18_behavior.onnx
-```
-
----
-
-## 5. Kiểm thử (Unit Test & Integration Test)
-
-```powershell
-pytest -v
-```
-
----
-
-## 6. Danh mục Tài liệu Chi tiết
-
-- [AGENTS.md](AGENTS.md) — Quy chuẩn kỹ thuật cho Agent và lập trình viên.
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — Kiến trúc tổng thể, luồng dữ liệu và điểm mở rộng Phase 2.
-- [docs/DATASET_GUIDE.md](docs/DATASET_GUIDE.md) — Chuẩn bị dữ liệu, chống Data Leakage và thêm class mới.
-- [docs/TRAINING_GUIDE.md](docs/TRAINING_GUIDE.md) — Chiến lược huấn luyện tối ưu cho RTX 3070 8GB VRAM.
-- [docs/INFERENCE_GUIDE.md](docs/INFERENCE_GUIDE.md) — Dự đoán video dài, realtime webcam/RTSP và xuất ONNX.
-- [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) — Xử lý lỗi CUDA, OOM, CPU-only, video corrupt, Windows DataLoader, mất kết nối camera.
-- [docs/IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md) — Trạng thái triển khai, kết quả test thực tế và các hạng mục chưa kiểm chứng.
+Synthetic smoke tests validate software behavior only. They do not measure real-world detection accuracy. Evaluate any trained model on representative, independently held-out video before operational use. Keep RTSP credentials out of source control and logs.

@@ -26,8 +26,39 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--weights",
         type=str,
-        required=True,
-        help="Path to local checkpoint (.pth), e.g., checkpoints/best/best_model.pth.",
+        default=None,
+        help="Path to local checkpoint (.pth) when using pytorch backend.",
+    )
+    parser.add_argument(
+        "--onnx",
+        type=str,
+        default=None,
+        help="Path to exported .onnx model when using --backend onnx_cuda or onnx_cpu.",
+    )
+    parser.add_argument(
+        "--engine",
+        type=str,
+        default=None,
+        help="Path to TensorRT .engine when using --backend tensorrt.",
+    )
+    parser.add_argument(
+        "--backend",
+        type=str,
+        default="pytorch",
+        choices=["pytorch", "onnx_cuda", "onnx_cpu", "tensorrt"],
+        help="Inference acceleration backend.",
+    )
+    parser.add_argument(
+        "--roi-tracking",
+        action="store_true",
+        help="Enable YOLO + ByteTrack interaction cluster ROI cropping before classification.",
+    )
+    parser.add_argument(
+        "--detector-backend",
+        type=str,
+        default=None,
+        choices=["yolo", "motion_fallback"],
+        help="Override person detector backend when --roi-tracking is enabled.",
     )
     parser.add_argument(
         "--source",
@@ -102,12 +133,25 @@ def main() -> int:
         device = args.device or (config.inference.device if config else "cuda")
         amp_enabled = config.inference.amp_enabled if config else True
         uncertain_label = config.inference.uncertain_label if config else "uncertain"
+        det_cfg = config.detection if config else None
+        if args.roi_tracking:
+            from core.config import DetectionTrackingConfig
+
+            det_cfg = det_cfg or DetectionTrackingConfig()
+            det_cfg.enabled = True
+            det_cfg.device = device
+            if args.detector_backend is not None:
+                det_cfg.detector_backend = args.detector_backend
 
         predictor = VideoPredictor(
             checkpoint_path=args.weights,
             device=device,
             amp_enabled=amp_enabled,
             config=config,
+            backend=args.backend,
+            onnx_path=args.onnx,
+            tensorrt_engine_path=args.engine,
+            detection_config=det_cfg if (det_cfg and det_cfg.enabled) else None,
         )
         result = predictor.predict_video(
             video_path=args.source,

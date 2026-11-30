@@ -27,19 +27,28 @@ Cập nhật lần cuối: **2026-11-30**
 | Realtime Inference (`inference/stream_reader.py`, `inference/realtime.py`, `scripts/realtime.py`) | Hoàn thành kỹ thuật | Đã test chế độ headless với stream video cục bộ, smoothing, consecutive detections, cooldown và ẩn mật khẩu RTSP |
 | ONNX Export & Numerical Parity (`inference/onnx_exporter.py`, `scripts/export_onnx.py`) | Hoàn thành | Đã xuất thành công bằng `dynamo_opset_18` (dynamic batch B=1, B=2), sai số tuyệt đối tối đa `~1.4e-7 – 3.3e-7` (< `1e-3`) |
 | Benchmark phần cứng (`scripts/benchmark.py`) | Hoàn thành | Đã đo thực tế trên RTX 3070 (FP16) và ONNX Runtime CPU |
-| Bộ Unit Test & Integration Test (`tests/`) | Hoàn thành | 27/27 test case PASS (0 lỗi, 0 cảnh báo) |
-| Tài liệu tiếng Việt (`README.md`, `AGENTS.md`, `docs/*.md`) | Hoàn thành | Đầy đủ hướng dẫn cài đặt, vận hành và xử lý sự cố Windows |
+| Bộ Unit Test & Integration Test (`tests/`) | Hoàn thành | 46/46 test case Phase 1 + Phase 2 PASS (0 lỗi, 0 cảnh báo) |
+| Tài liệu tiếng Việt (`README.md`, `AGENTS.md`, `docs/*.md`) | Hoàn thành | Đầy đủ hướng dẫn cài đặt, vận hành Phase 1 & Phase 2 và xử lý sự cố Windows |
+
+## 2.1. Trạng thái Các Thành phần Phase 2
+
+| Hạng mục Phase 2 | Trạng thái | Ghi chú kiểm chứng |
+|---|---|---|
+| Temperature Scaling & tối ưu `confidence_threshold` (`training/calibration.py`, `scripts/calibrate.py`) | Hoàn thành | Kiểm chứng trên tập `val`, cấm `split="test"`, giảm NLL/ECE/Brier, xuất biểu đồ và nhúng tự động vào checkpoint + ONNX metadata |
+| 6 kiến trúc trong `ModelFactory` (`r3d_18`, `r2plus1d_18`, `swin3d_t`, `x3d_m`, `slowfast_r50`, `videomae`, `scripts/compare_models.py`) | Hoàn thành | Đã test forward/freeze/unfreeze/offline checkpoint cho cả 6 kiến trúc và benchmark thực tế trên RTX 3070 8GB |
+| Person Detection (YOLO + Motion fallback) + ByteTrack 2 giai đoạn + Interaction ROI Cropping (`tracking/`) | Hoàn thành | Đã test phục hồi track bị che khuất (Stage 2 ByteTrack), gom cụm tương tác nhiều người và suy luận video có ROI overlay |
+| ONNX Runtime CUDA (`onnxruntime-gpu 1.24.4`, CUDA 12 + cuDNN 9) | Hoàn thành | Đã chạy `CUDAExecutionProvider` thực tế trên RTX 3070 và đối chiếu sai số với PyTorch (`< 1e-3`) |
+| TensorRT FP16 (`inference/accelerators.py`, `scripts/export_tensorrt.py`) | Sẵn sàng tích hợp | Đã triển khai builder/runner thật; máy hiện tại chưa cài `tensorrt`/`trtexec` nên báo `TensorRTUnavailableError` trung thực |
+| Giải mã phần cứng FFmpeg NVDEC (`-hwaccel cuda` trong `stream_reader.py`) | Hoàn thành | Đã xác nhận `ffmpeg -hwaccels` hỗ trợ `cuda` và kiểm thử mở/đọc/dọn tiến trình con sạch |
+| FastAPI REST + WebSocket + gRPC + EventBus + Multi-Camera Orchestrator (`services/`, `scripts/serve_api.py`) | Hoàn thành | Đã kiểm thử thực tế REST, WebSocket push, FileJSONL queue, ẩn credential RTSP, 2 camera song song và gRPC client/server round-trip |
 
 ## 3. Hạng mục Chưa Thể Kiểm chứng (Cần Môi trường / Dữ liệu Thực tế từ Người dùng)
 
-1. **Độ chính xác nhận diện hành vi thực tế (`normal` vs `fighting`)**:
+1. **Độ chính xác nhận diện hành vi thực tế (`normal` vs `fighting`) và hiệu quả giảm false alarm ngoài thực địa**:
    - Chưa có bộ dataset video đánh nhau thật trong `datasets/raw/`.
-   - Toàn bộ smoke test và integration test chỉ chạy trên video tổng hợp tạm thời (`utils/synthetic.py`) và không tạo checkpoint giả trong `checkpoints/`.
-2. **Tải trọng số Pretrained Kinetics-400 (`pretrained=True`) trong huấn luyện thật**:
-   - Smoke test sử dụng `pretrained=False` để chạy nhanh và không tải tệp weights lớn ngoài yêu cầu. Lần chạy `train.py` chính thức đầu tiên cần Internet để Torchvision tải trọng số `R3D_18_Weights.KINETICS400_V1` về cache cục bộ, sau đó có thể chạy offline hoàn toàn.
-3. **Webcam vật lý và Camera IP RTSP thật**:
-   - Chưa có thiết bị webcam vật lý hay địa chỉ RTSP trực tiếp trong phiên kiểm thử này; luồng `ThreadedStreamReader` + `RealtimeDetector` đã được kiểm chứng qua file video cục bộ ở chế độ headless (`--no-display`) và unit test logic reconnect/smoothing/cooldown/credential-redaction.
-4. **Cửa sổ hiển thị OpenCV GUI (`cv2.imshow`) và Ctrl+C tương tác thủ công**:
-   - Chưa tương tác trực tiếp bằng giao diện người dùng thực tế trong phiên dòng lệnh tự động; logic xử lý phím `q`/`Esc`, `KeyboardInterrupt` và giải phóng tài nguyên đã được triển khai đầy đủ trong code.
-5. **Tải trọng thực tế nhiều camera RTSP đồng thời**:
-   - `benchmark.py` đo thời gian forward-pass thuần trên tensor đầu vào, chưa bao gồm chi phí giải mã nhiều luồng H.264/H.265 thực tế cùng lúc.
+2. **Trọng số Pretrained YOLO (`yolo11n.pt`) và Kinetics-400 / VideoMAE (`pretrained=True`)**:
+   - Kiểm thử tự động dùng `pretrained=False` và `MotionPersonDetector` để tránh tải tệp trọng số lớn không được yêu cầu; lần chạy chính thức đầu tiên sẽ tự tải cache từ nguồn chính thức rồi chạy offline.
+3. **Biên dịch & chạy thực tế TensorRT `.engine`**:
+   - Máy hiện tại chưa cài gói `tensorrt-cu12` hay `trtexec.exe` (đã xác nhận qua `scripts/export_tensorrt.py --check-only`).
+4. **Webcam vật lý, nhiều Camera IP RTSP thật với NVDEC H.264/H.265 và kết nối ASP.NET Core / Angular thật**:
+   - Đã kiểm chứng kỹ thuật bằng video cục bộ, FastAPI `TestClient` (REST + WebSocket) và gRPC loopback cục bộ; cần kiểm thử thực tế với hạ tầng camera RTSP và ứng dụng Frontend/Backend của bạn.

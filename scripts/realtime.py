@@ -26,8 +26,37 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--weights",
         type=str,
-        required=True,
-        help="Path to local trained checkpoint (.pth).",
+        default=None,
+        help="Path to local trained checkpoint (.pth) when using pytorch backend.",
+    )
+    parser.add_argument(
+        "--onnx",
+        type=str,
+        default=None,
+        help="Path to exported .onnx model when using --backend onnx_cuda or onnx_cpu.",
+    )
+    parser.add_argument(
+        "--engine",
+        type=str,
+        default=None,
+        help="Path to TensorRT .engine when using --backend tensorrt.",
+    )
+    parser.add_argument(
+        "--backend",
+        type=str,
+        default="pytorch",
+        choices=["pytorch", "onnx_cuda", "onnx_cpu", "tensorrt"],
+        help="Inference acceleration backend.",
+    )
+    parser.add_argument(
+        "--roi-tracking",
+        action="store_true",
+        help="Enable YOLO + ByteTrack interaction ROI cropping.",
+    )
+    parser.add_argument(
+        "--nvdec",
+        action="store_true",
+        help="Enable FFmpeg NVDEC hardware video decoding on RTX GPU.",
     )
     parser.add_argument(
         "--source",
@@ -136,11 +165,25 @@ def main() -> int:
         if args.no_display:
             rt_cfg.display_window = False
 
+        det_cfg = config.detection if config else None
+        if args.roi_tracking:
+            from core.config import DetectionTrackingConfig
+
+            det_cfg = det_cfg or DetectionTrackingConfig()
+            det_cfg.enabled = True
+            if args.device is not None:
+                det_cfg.device = args.device
+
         detector = RealtimeDetector(
             checkpoint_path=args.weights,
             realtime_config=rt_cfg,
             events_dir=events_dir,
             device_override=args.device,
+            backend=args.backend,
+            onnx_path=args.onnx,
+            tensorrt_engine_path=args.engine,
+            detection_config=det_cfg if (det_cfg and det_cfg.enabled) else None,
+            nvdec_enabled=args.nvdec or (config.acceleration.nvdec_enabled if config else False),
         )
         summary = detector.run(
             source=args.source,

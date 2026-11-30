@@ -1,0 +1,33 @@
+syntax = "proto3";
+
+package behavior.detection.v2;
+
+option csharp_namespace = "AiBehaviorDetection.Grpc.V2";
+
+// Phase 2 gRPC service contract for ASP.NET Core Backend integration.
+service BehaviorDetectionService {
+  rpc HealthCheck (EmptyRequest) returns (JsonPayload);
+  rpc PredictVideo (PredictVideoRequest) returns (JsonPayload);
+  rpc ListCameras (EmptyRequest) returns (JsonPayload);
+  rpc StreamEvents (StreamEventsRequest) returns (stream JsonPayload);
+}
+
+message EmptyRequest {}
+
+message PredictVideoRequest {
+  string video_path = 1;
+  double window_duration_sec = 2;
+  double stride_sec = 3;
+  double confidence_threshold = 4;
+  bool roi_tracking = 5;
+  string detector_backend = 6;
+}
+
+message StreamEventsRequest {
+  string camera_id = 1;
+  int32 max_events = 2;
+}
+
+message JsonPayload {
+  string json_body = 1;
+}

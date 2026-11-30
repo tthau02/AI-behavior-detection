@@ -13,6 +13,7 @@ import torch
 from core.config import ONNXConfig
 from core.exceptions import ONNXExportError
 from core.logging import get_logger
+from inference.accelerators import configure_windows_cuda_dlls
 from models.checkpoint import load_model_for_inference
 from utils.io import save_json_atomic
 
@@ -158,6 +159,7 @@ class ONNXExporter:
             "input_shape_example": [1, prep.channels, prep.num_frames, prep.image_size, prep.image_size],
             "class_mapping": bundle.class_mapping.to_dict(),
             "preprocessing": bundle.preprocessor.to_metadata(),
+            "calibration": bundle.calibration,
             "parity_passed": all_passed,
             "parity_results": parity_results,
             "torch_version": torch.__version__,

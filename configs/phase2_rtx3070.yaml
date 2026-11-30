@@ -1,0 +1,65 @@
+# Phase 2 configuration for NVIDIA RTX 3070 (8GB VRAM) on Windows
+# Enables Calibration, Extensible ModelFactory backbones, YOLO + ByteTrack ROI cropping,
+# ONNX Runtime CUDA / TensorRT FP16 acceleration, NVDEC decoding, and REST/WebSocket/gRPC services.
+
+_base_: rtx3070.yaml
+
+phase: phase_2
+
+model:
+  # Supported architectures in ModelFactory:
+  #   r3d_18 | r2plus1d_18 | swin3d_t | x3d_m | slowfast_r50 | videomae
+  architecture: r3d_18
+  version: "2.0.0"
+  pretrained: true
+  dropout: 0.2
+
+calibration:
+  enabled: true
+  split: val                   # Strictly validation split (NEVER test split)
+  alert_class: fighting
+  max_fpr: 0.05                # Target <= 5% fighting false positive rate
+  min_threshold: 0.10
+  max_threshold: 0.98
+  threshold_step: 0.01
+  num_bins: 10
+  optimize_metric: f1_with_max_fpr
+  output_dir: outputs/calibration
+
+detection:
+  enabled: true
+  detector_backend: yolo       # 'yolo' (Ultralytics COCO person) or 'motion_fallback' (offline)
+  yolo_model: yolo11n.pt
+  person_conf_threshold: 0.35
+  person_iou_threshold: 0.45
+  device: cuda
+  tracker_high_thresh: 0.50
+  tracker_low_thresh: 0.10
+  tracker_match_iou: 0.30
+  tracker_max_age: 30
+  interaction_expand_ratio: 0.25
+  interaction_distance_ratio: 0.60
+  min_cluster_persons: 1
+  max_rois_per_window: 4
+  min_roi_size: 48
+
+acceleration:
+  backend: pytorch             # 'pytorch' | 'onnx_cuda' | 'onnx_cpu' | 'tensorrt'
+  onnx_path: checkpoints/exported/r3d18_behavior.onnx
+  tensorrt_engine_path: checkpoints/exported/r3d18_behavior.engine
+  fp16: true
+  nvdec_enabled: true          # FFmpeg CUDA/NVDEC hardware video decoding for RTSP streams
+  nvdec_hwaccel: cuda
+
+service:
+  host: 127.0.0.1
+  port: 8000
+  grpc_port: 50051
+  cors_origins:
+    - http://localhost:4200
+    - http://127.0.0.1:4200
+  max_cameras: 4
+  queue_backend: file_jsonl    # 'memory' | 'file_jsonl' | 'webhook'
+  queue_file_path: outputs/events/event_queue.jsonl
+  webhook_url: null
+  api_title: "AI Behavior Detection Service (Phase 2)"

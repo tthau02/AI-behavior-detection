@@ -1,4 +1,4 @@
-"""Realtime behavior inference engine for webcam, local streams, and IP RTSP cameras."""
+"""Realtime behavior inference engine supporting accelerators, calibration, ROI tracking, & NVDEC."""
 
 from __future__ import annotations
 
@@ -8,18 +8,17 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import cv2
 import numpy as np
-import torch
 
-from core.config import AppConfig, RealtimeConfig
-from core.device import amp_autocast, resolve_device
+from core.config import AppConfig, DetectionTrackingConfig, RealtimeConfig
 from core.logging import get_logger
+from inference.accelerators import BaseInferenceRunner, PyTorchBehaviorRunner, create_inference_runner
 from inference.postprocess import AlertEvent, EventDetector, PredictionSmoother
 from inference.stream_reader import ThreadedStreamReader
-from models.checkpoint import load_model_for_inference
+from tracking.roi import InteractionROICropper, draw_tracking_overlay
 from utils.io import ensure_dir
 from utils.privacy import redact_stream_url
 
@@ -32,6 +31,9 @@ class RealtimeSessionSummary:
 
     source: str
     device: str
+    backend: str
+    decoder: str
+    roi_tracking_enabled: bool
     total_inferences: int
     events_triggered: int
     events: list[dict[str, Any]]
@@ -45,36 +47,65 @@ class RealtimeSessionSummary:
 class RealtimeDetector:
     """Non-blocking realtime behavior detector running strictly in read-only inference mode.
 
-    - Never updates model weights during runtime.
-    - Separates frame capture thread from inference scheduling so capture never blocks.
-    - Uses time-based sliding windows independent of camera FPS.
-    - Applies temporal smoothing, minimum consecutive detections, and event cooldown.
+    Phase 2 enhancements:
+      - Pluggable accelerators: PyTorch CUDA FP16, ONNX Runtime CUDA/CPU, TensorRT FP16.
+      - Automatic checkpoint Temperature Scaling calibration.
+      - Optional YOLO + ByteTrack interaction cluster ROI cropping.
+      - Optional FFmpeg NVDEC hardware decoding for RTX GPUs.
+      - Optional event callback hook for EventBus / WebSocket / gRPC / Multi-camera orchestrator.
     """
 
     def __init__(
         self,
-        checkpoint_path: str | Path,
+        checkpoint_path: str | Path | None = None,
         realtime_config: RealtimeConfig | None = None,
         events_dir: str | Path = "outputs/events",
         device_override: str | None = None,
+        backend: str = "pytorch",
+        onnx_path: str | Path | None = None,
+        tensorrt_engine_path: str | Path | None = None,
+        metadata_path: str | Path | None = None,
+        runner: BaseInferenceRunner | None = None,
+        detection_config: DetectionTrackingConfig | None = None,
+        roi_cropper: InteractionROICropper | None = None,
+        nvdec_enabled: bool = False,
+        on_event: Callable[[AlertEvent], None] | None = None,
     ) -> None:
-        self.checkpoint_path = Path(checkpoint_path)
+        self.checkpoint_path = Path(checkpoint_path) if checkpoint_path is not None else Path(onnx_path or "")
         self.rt_cfg = realtime_config or RealtimeConfig()
         self.events_dir = ensure_dir(events_dir)
+        self.nvdec_enabled = bool(nvdec_enabled)
+        self.on_event = on_event
+
         requested_device = device_override if device_override is not None else self.rt_cfg.device
-        self.device = resolve_device(requested_device)
-        self.bundle = load_model_for_inference(self.checkpoint_path, device=self.device)
-        self.bundle.model.eval()
+        if runner is not None:
+            self.runner = runner
+            self._owns_runner = False
+        else:
+            self.runner = create_inference_runner(
+                backend=backend,
+                checkpoint_path=checkpoint_path,
+                onnx_path=onnx_path,
+                tensorrt_engine_path=tensorrt_engine_path,
+                metadata_path=metadata_path,
+                device=requested_device,
+                amp_enabled=self.rt_cfg.amp_enabled,
+            )
+            self._owns_runner = True
 
-        # Freeze parameters defensively to guarantee weights are never modified
-        for p in self.bundle.model.parameters():
-            p.requires_grad_(False)
+        self.bundle = self.runner.bundle if isinstance(self.runner, PyTorchBehaviorRunner) else None
+        self.device = self.runner.device if isinstance(self.runner, PyTorchBehaviorRunner) else self.runner.device_label
 
+        self.roi_cropper = roi_cropper
+        if self.roi_cropper is None and detection_config is not None and detection_config.enabled:
+            self.roi_cropper = InteractionROICropper(config=detection_config)
+
+        effective_threshold = self.rt_cfg.confidence_threshold
         self.smoother = PredictionSmoother(
-            classes=self.bundle.class_mapping.classes,
+            classes=self.runner.class_mapping.classes,
             window_size=self.rt_cfg.smoothing_window,
             method=self.rt_cfg.smoothing_method,
-            confidence_threshold=self.rt_cfg.confidence_threshold,
+            confidence_threshold=effective_threshold,
             uncertain_label=self.rt_cfg.uncertain_label,
         )
         self.event_detector = EventDetector(
@@ -83,23 +114,44 @@ class RealtimeDetector:
             cooldown_sec=self.rt_cfg.event_cooldown_sec,
         )
 
-    def _infer_clip(self, clip_rgb: np.ndarray) -> tuple[np.ndarray, float]:
-        tensor = self.bundle.preprocessor(clip_rgb).unsqueeze(0)
-        tensor = tensor.to(self.device, non_blocking=(self.device.type == "cuda"))
+    def _infer_clip(self, clip_rgb: np.ndarray) -> tuple[np.ndarray, float, list[dict[str, Any]]]:
+        if self.roi_cropper is not None:
+            rois, _ = self.roi_cropper.extract_clip_rois(clip_rgb, reset_tracker=True)
+            batch = np.stack([self.runner.preprocessor(r.clip_rgb).numpy() for r in rois], axis=0)
+            t0 = time.perf_counter()
+            probs_batch = self.runner.predict_proba(batch)
+            latency_ms = (time.perf_counter() - t0) * 1000.0
 
-        if self.device.type == "cuda":
-            torch.cuda.synchronize(self.device)
+            classes = self.runner.class_mapping.classes
+            alert_indices = [
+                classes.index(c) for c in self.rt_cfg.alert_classes if c in classes
+            ]
+            # Pick ROI with strongest alert probability, else highest top-1 confidence
+            if alert_indices:
+                best_idx = int(np.argmax(np.max(probs_batch[:, alert_indices], axis=1)))
+            else:
+                best_idx = int(np.argmax(np.max(probs_batch, axis=1)))
+
+            roi_anns: list[dict[str, Any]] = []
+            for roi, probs in zip(rois, probs_batch):
+                top_i = int(np.argmax(probs))
+                conf = float(probs[top_i])
+                is_unc = conf < self.rt_cfg.confidence_threshold
+                roi_anns.append(
+                    {
+                        **roi.to_metadata(),
+                        "predicted_label": self.rt_cfg.uncertain_label if is_unc else classes[top_i],
+                        "confidence": round(conf, 4),
+                        "is_uncertain": is_unc,
+                    }
+                )
+            return probs_batch[best_idx], latency_ms, roi_anns
+
+        tensor = self.runner.preprocessor(clip_rgb).unsqueeze(0).numpy()
         t0 = time.perf_counter()
-
-        with torch.inference_mode():
-            with amp_autocast(device=self.device, enabled=self.rt_cfg.amp_enabled, dtype_name="float16"):
-                logits = self.bundle.model(tensor)
-                probs = torch.softmax(logits.float(), dim=1)[0].cpu().numpy()
-
-        if self.device.type == "cuda":
-            torch.cuda.synchronize(self.device)
+        probs = self.runner.predict_proba(tensor)[0]
         latency_ms = (time.perf_counter() - t0) * 1000.0
-        return probs, latency_ms
+        return probs, latency_ms, []
 
     def _save_event_clip(self, frames_bgr: list[np.ndarray], event: AlertEvent) -> Path | None:
         if not frames_bgr:
@@ -143,8 +195,14 @@ class RealtimeDetector:
         latency_ms: float,
         alert_active: bool,
         safe_source: str,
+        backend: str,
+        roi_annotations: list[dict[str, Any]] | None = None,
     ) -> np.ndarray:
-        canvas = frame.copy()
+        canvas = (
+            draw_tracking_overlay(frame, roi_annotations=roi_annotations)
+            if roi_annotations
+            else frame.copy()
+        )
         h, w = canvas.shape[:2]
         overlay = canvas.copy()
         banner_h = min(96, max(64, h // 4))
@@ -162,7 +220,7 @@ class RealtimeDetector:
         status_text = f"State: {label.upper()} ({confidence:.2f})"
         if alert_active:
             status_text += " [ALERT - VERIFY]"
-        perf_text = f"Cam FPS: {camera_fps:.1f} | Latency: {latency_ms:.1f}ms | Source: {safe_source}"
+        perf_text = f"FPS: {camera_fps:.1f} | {latency_ms:.1f}ms ({backend}) | {safe_source}"
         cv2.putText(canvas, status_text, (10, 26), cv2.FONT_HERSHEY_SIMPLEX, scale, color, 2, cv2.LINE_AA)
         cv2.putText(
             canvas,
@@ -184,15 +242,16 @@ class RealtimeDetector:
         max_inferences: int | None = None,
         save_event_clips: bool | None = None,
         pace_file_playback: bool = True,
+        stop_event: Any | None = None,
     ) -> RealtimeSessionSummary:
-        """Run realtime inference loop until user quits, EOF (file), or configured limit."""
+        """Run realtime inference loop until user quits, stop_event is set, EOF, or limit."""
         safe_source = redact_stream_url(source)
         show_ui = self.rt_cfg.display_window if display is None else bool(display)
         record_clips = (
             self.rt_cfg.save_event_clips if save_event_clips is None else bool(save_event_clips)
         )
         events_log_path = self.events_dir / "realtime_events.jsonl"
-        prep = self.bundle.preprocessor.preprocessing
+        prep = self.runner.preprocessor.preprocessing
 
         self.smoother.reset()
         self.event_detector.reset()
@@ -203,16 +262,17 @@ class RealtimeDetector:
             reconnect_delay_sec=self.rt_cfg.reconnect_delay_sec,
             max_reconnect_delay_sec=self.rt_cfg.max_reconnect_delay_sec,
             use_ffmpeg_backend=self.rt_cfg.use_ffmpeg_backend,
+            nvdec_enabled=self.nvdec_enabled,
             pace_file_playback=pace_file_playback,
         )
 
         logger.info(
-            "Starting realtime inference on '%s' (device=%s, window=%.1fs, interval=%.2fs, smoothing=%d).",
+            "Starting realtime inference on '%s' (backend=%s, device=%s, nvdec=%s, roi=%s).",
             safe_source,
-            self.device,
-            self.rt_cfg.clip_duration_sec,
-            self.rt_cfg.inference_interval_sec,
-            self.rt_cfg.smoothing_window,
+            self.runner.backend_name,
+            self.runner.device_label,
+            self.nvdec_enabled,
+            self.roi_cropper is not None,
         )
 
         session_start = time.monotonic()
@@ -221,6 +281,7 @@ class RealtimeDetector:
         current_conf = 0.0
         current_uncertain = True
         current_latency_ms = 0.0
+        current_rois: list[dict[str, Any]] = []
         alert_banner_until = 0.0
 
         latencies: list[float] = []
@@ -230,6 +291,8 @@ class RealtimeDetector:
         reader.start()
         try:
             while True:
+                if stop_event is not None and stop_event.is_set():
+                    break
                 now = time.monotonic()
                 elapsed = now - session_start
                 if max_duration_sec is not None and elapsed >= max_duration_sec:
@@ -237,7 +300,6 @@ class RealtimeDetector:
                 if max_inferences is not None and len(latencies) >= max_inferences:
                     break
 
-                # Run scheduled inference without blocking capture thread
                 if (now - last_infer_ts) >= self.rt_cfg.inference_interval_sec:
                     sampled = reader.sample_time_window(
                         window_duration_sec=self.rt_cfg.clip_duration_sec,
@@ -246,21 +308,16 @@ class RealtimeDetector:
                     )
                     if sampled is not None:
                         clip_rgb, window_bgr_frames, _, _ = sampled
-                        probs, latency_ms = self._infer_clip(clip_rgb)
+                        probs, latency_ms, roi_anns = self._infer_clip(clip_rgb)
                         last_infer_ts = time.monotonic()
                         latencies.append(latency_ms)
 
-                        (
-                            pred_lbl,
-                            _,
-                            conf,
-                            is_unc,
-                            prob_dict,
-                        ) = self.smoother.update(probs)
+                        pred_lbl, _, conf, is_unc, prob_dict = self.smoother.update(probs)
                         current_label = pred_lbl
                         current_conf = conf
                         current_uncertain = is_unc
                         current_latency_ms = latency_ms
+                        current_rois = roi_anns
 
                         cam_fps = reader.get_measured_fps()
                         if cam_fps > 0:
@@ -280,6 +337,11 @@ class RealtimeDetector:
                                 event.clip_path = str(clip_file) if clip_file is not None else None
                             self._append_event_log(event, events_log_path)
                             events_out.append(event.to_dict())
+                            if self.on_event is not None:
+                                try:
+                                    self.on_event(event)
+                                except Exception as cb_exc:
+                                    logger.warning("Event callback failed: %s", cb_exc)
                             logger.warning(
                                 "EVENT [%s] label=%s score=%.3f consecutive=%d source=%s clip=%s",
                                 event.event_id,
@@ -302,6 +364,8 @@ class RealtimeDetector:
                             latency_ms=current_latency_ms,
                             alert_active=(time.monotonic() < alert_banner_until),
                             safe_source=safe_source,
+                            backend=self.runner.backend_name,
+                            roi_annotations=current_rois,
                         )
                         cv2.imshow(self.rt_cfg.window_title, hud)
                     key = cv2.waitKey(15) & 0xFF
@@ -312,7 +376,6 @@ class RealtimeDetector:
                     time.sleep(0.02)
 
                 if reader.is_eof and reader.buffer_length > 0 and len(latencies) > 0:
-                    # Local video reached EOF and at least one inference completed
                     break
                 if reader.is_eof and reader.buffer_length == 0:
                     break
@@ -320,17 +383,21 @@ class RealtimeDetector:
         except KeyboardInterrupt:
             logger.info("Realtime inference interrupted by Ctrl+C; cleaning up resources.")
         finally:
+            active_decoder = reader.active_decoder
             reader.stop()
             if show_ui:
                 cv2.destroyAllWindows()
+            if self._owns_runner:
+                self.runner.close()
             gc.collect()
-            if self.device.type == "cuda" and torch.cuda.is_available():
-                torch.cuda.empty_cache()
 
         total_duration = time.monotonic() - session_start
         return RealtimeSessionSummary(
             source=safe_source,
-            device=str(self.device),
+            device=self.runner.device_label,
+            backend=self.runner.backend_name,
+            decoder=active_decoder,
+            roi_tracking_enabled=self.roi_cropper is not None,
             total_inferences=len(latencies),
             events_triggered=len(events_out),
             events=events_out,
@@ -347,10 +414,15 @@ def build_realtime_detector_from_config(
     config: AppConfig,
     device_override: str | None = None,
 ) -> RealtimeDetector:
-    """Create a RealtimeDetector directly from AppConfig."""
+    """Create a RealtimeDetector directly from AppConfig (Phase 1 & Phase 2)."""
     return RealtimeDetector(
         checkpoint_path=checkpoint_path,
         realtime_config=config.realtime,
         events_dir=config.paths.events_dir,
         device_override=device_override,
+        backend=config.acceleration.backend,
+        onnx_path=config.acceleration.onnx_path,
+        tensorrt_engine_path=config.acceleration.tensorrt_engine_path,
+        detection_config=config.detection if config.detection.enabled else None,
+        nvdec_enabled=config.acceleration.nvdec_enabled,
     )

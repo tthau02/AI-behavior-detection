@@ -55,3 +55,6 @@ rtsp_credentials.*
 Thumbs.db
 Desktop.ini
 .DS_Store
+
+# Locally staged third-party datasets
+datasets/downloads/

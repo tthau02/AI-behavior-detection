@@ -1,7 +1,9 @@
-"""Non-blocking background video/camera/RTSP stream reader with bounded ring buffer & reconnect."""
+"""Non-blocking background video/camera/RTSP stream reader with bounded ring buffer, NVDEC, & reconnect."""
 
 from __future__ import annotations
 
+import shutil
+import subprocess
 import threading
 import time
 from collections import deque
@@ -20,6 +22,23 @@ from utils.privacy import redact_stream_url
 logger = get_logger(__name__)
 
 
+def is_ffmpeg_nvdec_available() -> bool:
+    """Check whether local FFmpeg binary advertises CUDA/NVDEC hardware acceleration."""
+    if shutil.which("ffmpeg") is None:
+        return False
+    try:
+        res = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-hwaccels"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        lines = [line.strip().lower() for line in res.stdout.splitlines()]
+        return "cuda" in lines
+    except Exception:
+        return False
+
+
 @dataclass
 class FramePacket:
     """Timestamped frame stored inside the bounded ring buffer."""
@@ -36,6 +55,7 @@ class ThreadedStreamReader:
         - Webcam index (int or numeric string like "0")
         - Local video files ("sample.mp4")
         - IP camera RTSP URLs ("rtsp://...")
+        - Optional FFmpeg NVDEC hardware decoding (`nvdec_enabled=True`) for RTX GPUs
     """
 
     def __init__(
@@ -45,6 +65,8 @@ class ThreadedStreamReader:
         reconnect_delay_sec: float = 2.0,
         max_reconnect_delay_sec: float = 30.0,
         use_ffmpeg_backend: bool = False,
+        nvdec_enabled: bool = False,
+        nvdec_hwaccel: str = "cuda",
         pace_file_playback: bool = True,
         loop_file: bool = False,
     ) -> None:
@@ -55,6 +77,8 @@ class ThreadedStreamReader:
         self.reconnect_delay_sec = max(0.2, float(reconnect_delay_sec))
         self.max_reconnect_delay_sec = max(self.reconnect_delay_sec, float(max_reconnect_delay_sec))
         self.use_ffmpeg_backend = bool(use_ffmpeg_backend)
+        self.nvdec_enabled = bool(nvdec_enabled)
+        self.nvdec_hwaccel = str(nvdec_hwaccel)
         self.pace_file_playback = bool(pace_file_playback)
         self.loop_file = bool(loop_file)
 
@@ -66,11 +90,13 @@ class ThreadedStreamReader:
         self._connected_event = threading.Event()
         self._thread: threading.Thread | None = None
         self._cap: cv2.VideoCapture | None = None
+        self._ffmpeg_proc: subprocess.Popen[bytes] | None = None
 
         self._frame_counter = 0
         self._reconnect_count = 0
         self._native_fps = 0.0
         self._frame_size: tuple[int, int] = (0, 0)
+        self._active_decoder: str = "opencv"
 
     @staticmethod
     def _normalize_source(source: str | int) -> str | int:
@@ -99,16 +125,141 @@ class ThreadedStreamReader:
             cap = cv2.VideoCapture(self.raw_source)
 
         if cap.isOpened():
-            # Minimize OpenCV internal buffer latency for live streams
             cap.set(cv2.CAP_PROP_BUFFERSIZE, 2)
         return cap
+
+    def _probe_dimensions_for_nvdec(self) -> tuple[int, int, float] | None:
+        cap = self._open_capture()
+        if not cap.isOpened():
+            cap.release()
+            return None
+        try:
+            w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
+            h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
+            fps = float(cap.get(cv2.CAP_PROP_FPS) or 25.0)
+            if w <= 0 or h <= 0:
+                ok, frame = cap.read()
+                if ok and frame is not None:
+                    h, w = frame.shape[:2]
+            if not np.isfinite(fps) or fps <= 0.0 or fps > 240.0:
+                fps = 25.0
+            if w > 0 and h > 0:
+                return w, h, fps
+            return None
+        finally:
+            cap.release()
+
+    def _run_nvdec_session(self) -> bool:
+        """Decode frames using FFmpeg NVDEC hardware acceleration; returns True if stream ended cleanly."""
+        if isinstance(self.raw_source, int):
+            return False  # DirectShow webcams use OpenCV
+        if not is_ffmpeg_nvdec_available():
+            logger.warning(
+                "NVDEC requested for '%s', but FFmpeg CUDA hwaccel is unavailable; falling back to OpenCV decode.",
+                self.safe_source_label,
+            )
+            return False
+
+        dims = self._probe_dimensions_for_nvdec()
+        if dims is None:
+            return False
+        width, height, fps = dims
+        self._native_fps = fps
+        frame_bytes = width * height * 3
+
+        cmd = [
+            "ffmpeg",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-hwaccel",
+            self.nvdec_hwaccel,
+        ]
+        if isinstance(self.raw_source, str) and self.raw_source.lower().startswith("rtsp"):
+            cmd.extend(["-rtsp_transport", "tcp"])
+        cmd.extend(
+            [
+                "-i",
+                str(self.raw_source),
+                "-f",
+                "rawvideo",
+                "-pix_fmt",
+                "bgr24",
+                "-",
+            ]
+        )
+
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            bufsize=frame_bytes * 2,
+        )
+        self._ffmpeg_proc = proc
+        self._active_decoder = f"ffmpeg_nvdec({self.nvdec_hwaccel})"
+        frame_interval = (1.0 / fps) if (not self.is_live_stream and self.pace_file_playback) else 0.0
+        got_any_frame = False
+
+        try:
+            assert proc.stdout is not None
+            while not self._stop_event.is_set():
+                t0 = time.monotonic()
+                raw = proc.stdout.read(frame_bytes)
+                if len(raw) < frame_bytes:
+                    break
+                frame = np.frombuffer(raw, dtype=np.uint8).reshape((height, width, 3)).copy()
+                if not got_any_frame:
+                    got_any_frame = True
+                    self._connected_event.set()
+                    logger.info(
+                        "Connected to '%s' using NVDEC hardware decode (%dx%d @ %.1f FPS).",
+                        self.safe_source_label,
+                        width,
+                        height,
+                        fps,
+                    )
+                now = time.monotonic()
+                with self._lock:
+                    self._frame_counter += 1
+                    self._frame_size = (width, height)
+                    self._buffer.append(
+                        FramePacket(timestamp=now, frame_bgr=frame, frame_index=self._frame_counter)
+                    )
+                    self._fps_timestamps.append(now)
+
+                if frame_interval > 0.0:
+                    sleep_time = frame_interval - (time.monotonic() - t0)
+                    if sleep_time > 0.0:
+                        self._stop_event.wait(sleep_time)
+        finally:
+            self._terminate_ffmpeg_proc()
+
+        return got_any_frame
+
+    def _terminate_ffmpeg_proc(self) -> None:
+        proc = self._ffmpeg_proc
+        self._ffmpeg_proc = None
+        if proc is None:
+            return
+        try:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=2.0)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+            if proc.stdout:
+                proc.stdout.close()
+            if proc.stderr:
+                proc.stderr.close()
+        except Exception:
+            pass
 
     def start(self, initial_connect_timeout_sec: float = 10.0) -> None:
         """Start the non-blocking capture thread and wait briefly for initial connection."""
         if self._thread is not None and self._thread.is_alive():
             return
 
-        # For local video files, verify upfront so invalid paths fail fast
         if not self.is_live_stream:
             test_cap = self._open_capture()
             if not test_cap.isOpened():
@@ -146,6 +297,33 @@ class ThreadedStreamReader:
         backoff = self.reconnect_delay_sec
 
         while not self._stop_event.is_set():
+            # Optional NVDEC hardware decoding path
+            if self.nvdec_enabled and not isinstance(self.raw_source, int):
+                nvdec_ok = self._run_nvdec_session()
+                if self._stop_event.is_set():
+                    return
+                if nvdec_ok:
+                    if not self.is_live_stream:
+                        if self.loop_file:
+                            continue
+                        self._eof_event.set()
+                        return
+                    self._reconnect_count += 1
+                    logger.warning(
+                        "NVDEC stream '%s' ended; reconnecting in %.1fs...",
+                        self.safe_source_label,
+                        backoff,
+                    )
+                    if self._stop_event.wait(backoff):
+                        return
+                    backoff = min(self.max_reconnect_delay_sec, backoff * 1.5)
+                    continue
+                logger.warning(
+                    "NVDEC decode did not yield frames for '%s' (codec may not be NVDEC-supported); "
+                    "falling back to OpenCV software decode.",
+                    self.safe_source_label,
+                )
+
             cap = self._open_capture()
             if not cap.isOpened():
                 cap.release()
@@ -166,15 +344,17 @@ class ThreadedStreamReader:
                 continue
 
             self._cap = cap
+            self._active_decoder = "opencv_ffmpeg" if self.use_ffmpeg_backend else "opencv"
             backoff = self.reconnect_delay_sec
             fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
             self._native_fps = fps if (np.isfinite(fps) and 0.0 < fps <= 240.0) else 25.0
             self._connected_event.set()
             logger.info(
-                "Connected to stream '%s' (reported FPS=%.1f, live=%s).",
+                "Connected to stream '%s' (reported FPS=%.1f, live=%s, decoder=%s).",
                 self.safe_source_label,
                 self._native_fps,
                 self.is_live_stream,
+                self._active_decoder,
             )
 
             frame_interval = (1.0 / self._native_fps) if (not self.is_live_stream and self.pace_file_playback) else 0.0
@@ -216,6 +396,10 @@ class ThreadedStreamReader:
                 return
 
     @property
+    def active_decoder(self) -> str:
+        return self._active_decoder
+
+    @property
     def is_eof(self) -> bool:
         return self._eof_event.is_set()
 
@@ -234,7 +418,6 @@ class ThreadedStreamReader:
             return self._frame_size
 
     def get_measured_fps(self) -> float:
-        """Compute live capture FPS from recent timestamps."""
         with self._lock:
             if len(self._fps_timestamps) < 2:
                 return 0.0
@@ -260,11 +443,7 @@ class ThreadedStreamReader:
         num_frames: int,
         pad_mode: str = "repeat_last",
     ) -> tuple[np.ndarray, list[np.ndarray], float, float] | None:
-        """Sample num_frames RGB frames spanning the most recent window_duration_sec.
-
-        Time-based sampling decouples model temporal coverage from camera FPS.
-        Returns (clip_rgb[T,H,W,3], raw_window_bgr_frames, start_ts, end_ts) or None if empty.
-        """
+        """Sample num_frames RGB frames spanning the most recent window_duration_sec."""
         with self._lock:
             if not self._buffer:
                 return None
@@ -273,7 +452,6 @@ class ThreadedStreamReader:
             window_packets = [pkt for pkt in self._buffer if pkt.timestamp >= cutoff_ts]
             if not window_packets:
                 window_packets = [self._buffer[-1]]
-            # Copy references cleanly under lock
             selected_packets = list(window_packets)
 
         start_ts = selected_packets[0].timestamp
@@ -284,7 +462,6 @@ class ThreadedStreamReader:
         if n_avail < num_frames:
             indices = pad_frame_indices(list(range(n_avail)), target_len=num_frames, pad_mode=pad_mode)
         else:
-            # Sample uniformly in TIME across [start_ts, end_ts] (camera-FPS independent)
             timestamps = np.array([pkt.timestamp for pkt in selected_packets], dtype=np.float64)
             if timestamps[-1] - timestamps[0] > 1e-4:
                 target_times = np.linspace(timestamps[0], timestamps[-1], num=num_frames)
@@ -300,8 +477,9 @@ class ThreadedStreamReader:
         return clip_rgb, raw_bgr_frames, start_ts, end_ts
 
     def stop(self) -> None:
-        """Stop capture thread and release camera/stream handles cleanly."""
+        """Stop capture thread and release camera/FFmpeg NVDEC handles cleanly."""
         self._stop_event.set()
+        self._terminate_ffmpeg_proc()
         if self._thread is not None and self._thread.is_alive():
             self._thread.join(timeout=3.0)
         self._thread = None

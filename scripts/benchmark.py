@@ -161,10 +161,17 @@ def benchmark_onnx(
     batch_sizes: list[int],
     warmup: int,
     runs: int,
+    use_cuda: bool = False,
 ) -> dict[str, Any]:
+    from inference.accelerators import configure_windows_cuda_dlls
+
+    if use_cuda:
+        configure_windows_cuda_dlls()
     import onnxruntime as ort
 
-    session = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
+    providers = ["CUDAExecutionProvider", "CPUExecutionProvider"] if use_cuda else ["CPUExecutionProvider"]
+    session = ort.InferenceSession(str(onnx_path), providers=providers)
+    active = session.get_providers()
     in_name = session.get_inputs()[0].name
     out_name = session.get_outputs()[0].name
     results: list[dict[str, Any]] = []
@@ -191,7 +198,8 @@ def benchmark_onnx(
             }
         )
     return {
-        "backend": "onnxruntime_cpu",
+        "backend": "onnxruntime_cuda" if "CUDAExecutionProvider" in active else "onnxruntime_cpu",
+        "active_providers": active,
         "onnx_path": str(Path(onnx_path).resolve()),
         "measurements": results,
     }
@@ -220,19 +228,34 @@ def main() -> int:
         }
         if args.onnx is not None:
             b1_shape = pt_report["measurements"][0]["input_shape"]
-            full_report["onnxruntime"] = benchmark_onnx(
+            full_report["onnxruntime_cpu"] = benchmark_onnx(
                 onnx_path=args.onnx,
                 input_shape_b1=b1_shape,
                 batch_sizes=args.batch_sizes,
                 warmup=args.warmup,
                 runs=args.runs,
+                use_cuda=False,
             )
+            if args.device.startswith("cuda"):
+                try:
+                    full_report["onnxruntime_cuda"] = benchmark_onnx(
+                        onnx_path=args.onnx,
+                        input_shape_b1=b1_shape,
+                        batch_sizes=args.batch_sizes,
+                        warmup=args.warmup,
+                        runs=args.runs,
+                        use_cuda=True,
+                    )
+                except Exception as exc:
+                    full_report["onnxruntime_cuda"] = {"error": str(exc)}
 
         out_path = save_json_atomic(full_report, args.output_json)
         print("\n=== Local Inference Benchmark ===")
         print(json.dumps(full_report["pytorch"], indent=2))
-        if "onnxruntime" in full_report:
-            print(json.dumps(full_report["onnxruntime"], indent=2))
+        if "onnxruntime_cuda" in full_report:
+            print(json.dumps(full_report["onnxruntime_cuda"], indent=2))
+        if "onnxruntime_cpu" in full_report:
+            print(json.dumps(full_report["onnxruntime_cpu"], indent=2))
         print(f"\nSaved benchmark report: {out_path}")
         return 0
     except BehaviorDetectionError as exc:

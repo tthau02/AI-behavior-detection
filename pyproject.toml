@@ -29,7 +29,7 @@ dev = [
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["core*", "data*", "models*", "training*", "inference*", "utils*"]
+include = ["core*", "data*", "models*", "training*", "inference*", "tracking*", "services*", "utils*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
