@@ -144,6 +144,7 @@ class RealtimeConfig:
     uncertain_label: str = DEFAULT_UNCERTAIN_LABEL
     smoothing_window: int = 3
     smoothing_method: str = "prob_average"
+    ema_alpha: float = 0.60
     min_consecutive_detections: int = 2
     fighting_pose_min_model_score: float = 0.0
     shoplifting_confirmation_windows: int = 2
@@ -165,6 +166,9 @@ class RealtimeConfig:
     display_window: bool = True
     window_title: str = "AI Behavior Detection - Realtime"
     amp_enabled: bool = True
+    async_inference: bool = False
+    motion_gate_threshold: float = 0.0
+    cpu_threads: int | None = None
 
 
 @dataclass
@@ -209,6 +213,7 @@ class DetectionTrackingConfig:
     person_conf_threshold: float = 0.35
     person_iou_threshold: float = 0.45
     device: str = "cuda"
+    detect_stride: int = 1
     tracker_high_thresh: float = 0.50
     tracker_low_thresh: float = 0.10
     tracker_match_iou: float = 0.30
@@ -229,6 +234,7 @@ class AccelerationConfig:
     nvdec_enabled: bool = False
     nvdec_hwaccel: str = "cuda"
     nvdec_codec: str = "auto"
+    cpu_threads: int | None = None
 
 
 @dataclass
@@ -401,6 +407,14 @@ class AppConfig:
             )
         if self.realtime.smoothing_window < 1:
             raise ConfigError("realtime.smoothing_window must be >= 1.")
+        if self.realtime.smoothing_method not in ("prob_average", "majority_vote", "ema"):
+            raise ConfigError(
+                f"Unsupported realtime.smoothing_method '{self.realtime.smoothing_method}'."
+            )
+        if not (0.0 < self.realtime.ema_alpha <= 1.0):
+            raise ConfigError("realtime.ema_alpha must be in (0, 1].")
+        if self.realtime.motion_gate_threshold < 0.0:
+            raise ConfigError("realtime.motion_gate_threshold must be >= 0.")
         if self.realtime.min_consecutive_detections < 1:
             raise ConfigError("realtime.min_consecutive_detections must be >= 1.")
         if not (0.0 <= self.realtime.fighting_pose_min_model_score <= 1.0):

@@ -78,6 +78,12 @@ def parse_args() -> argparse.Namespace:
         help="Run only N batches per train/val epoch to verify GPU memory and pipeline health.",
     )
     parser.add_argument(
+        "--architecture",
+        type=str,
+        default=None,
+        help="Override model.architecture (e.g., r3d_18, x3d_m, r2plus1d_18, swin3d_t, slowfast_r50, videomae).",
+    )
+    parser.add_argument(
         "--no-pretrained",
         action="store_true",
         help="Train from scratch without loading Kinetics-400 pretrained weights.",
@@ -102,6 +108,8 @@ def main() -> int:
             config.training.batch_size = args.batch_size
         if args.num_workers is not None:
             config.training.num_workers = args.num_workers
+        if args.architecture is not None:
+            config.model.architecture = args.architecture
         if args.no_pretrained:
             config.model.pretrained = False
         if args.auto_retry_oom:

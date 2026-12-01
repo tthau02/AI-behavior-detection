@@ -98,7 +98,13 @@ def apply_confidence_threshold(
 
 
 class PredictionSmoother:
-    """Smooth noisy window-level predictions across consecutive inference windows."""
+    """Smooth noisy window-level predictions across consecutive inference windows.
+
+    Supports:
+        - 'prob_average': equal-weight moving average across last `window_size` windows.
+        - 'ema': exponential moving average favoring recent windows for faster CPU response.
+        - 'majority_vote': majority class vote across last `window_size` windows.
+    """
 
     def __init__(
         self,
@@ -107,24 +113,31 @@ class PredictionSmoother:
         method: str = "prob_average",
         confidence_threshold: float = 0.65,
         uncertain_label: str = DEFAULT_UNCERTAIN_LABEL,
+        ema_alpha: float = 0.60,
     ) -> None:
         if window_size < 1:
             raise ValueError("window_size must be >= 1.")
-        if method not in ("prob_average", "majority_vote"):
+        if method not in ("prob_average", "majority_vote", "ema"):
             raise ValueError(
-                f"Unsupported smoothing method '{method}'. Expected 'prob_average' or 'majority_vote'."
+                f"Unsupported smoothing method '{method}'. "
+                "Expected 'prob_average', 'majority_vote', or 'ema'."
             )
+        if not (0.0 < ema_alpha <= 1.0):
+            raise ValueError("ema_alpha must be in (0, 1].")
         self.classes = list(classes)
         self.window_size = int(window_size)
         self.method = method
         self.confidence_threshold = float(confidence_threshold)
         self.uncertain_label = str(uncertain_label)
+        self.ema_alpha = float(ema_alpha)
         self._prob_history: deque[np.ndarray] = deque(maxlen=self.window_size)
         self._label_history: deque[str] = deque(maxlen=self.window_size)
+        self._ema_state: np.ndarray | None = None
 
     def reset(self) -> None:
         self._prob_history.clear()
         self._label_history.clear()
+        self._ema_state = None
 
     def update(
         self,
@@ -136,6 +149,18 @@ class PredictionSmoother:
                 f"Expected probability vector of shape ({len(self.classes)},), got {arr.shape}."
             )
         self._prob_history.append(arr)
+
+        if self.method == "ema":
+            if self._ema_state is None:
+                self._ema_state = arr.copy()
+            else:
+                self._ema_state = self.ema_alpha * arr + (1.0 - self.ema_alpha) * self._ema_state
+            return apply_confidence_threshold(
+                probs=self._ema_state,
+                classes=self.classes,
+                threshold=self.confidence_threshold,
+                uncertain_label=self.uncertain_label,
+            )
 
         if self.method == "prob_average":
             mean_probs = np.mean(np.stack(list(self._prob_history), axis=0), axis=0)

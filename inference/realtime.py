@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gc
 import json
+import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -90,6 +91,7 @@ class RealtimeDetector:
                 metadata_path=metadata_path,
                 device=requested_device,
                 amp_enabled=self.rt_cfg.amp_enabled,
+                cpu_threads=self.rt_cfg.cpu_threads,
             )
             self._owns_runner = True
 
@@ -100,13 +102,18 @@ class RealtimeDetector:
         if self.roi_cropper is None and detection_config is not None and detection_config.enabled:
             self.roi_cropper = InteractionROICropper(config=detection_config)
 
-        effective_threshold = self.rt_cfg.confidence_threshold
+        effective_threshold = (
+            self.runner.recommended_threshold
+            if (self.runner.recommended_threshold is not None and self.rt_cfg.confidence_threshold == 0.65)
+            else self.rt_cfg.confidence_threshold
+        )
         self.smoother = PredictionSmoother(
             classes=self.runner.class_mapping.classes,
             window_size=self.rt_cfg.smoothing_window,
             method=self.rt_cfg.smoothing_method,
             confidence_threshold=effective_threshold,
             uncertain_label=self.rt_cfg.uncertain_label,
+            ema_alpha=self.rt_cfg.ema_alpha,
         )
         self.event_detector = EventDetector(
             alert_classes=self.rt_cfg.alert_classes,
@@ -114,7 +121,28 @@ class RealtimeDetector:
             cooldown_sec=self.rt_cfg.event_cooldown_sec,
         )
 
+    @staticmethod
+    def _estimate_clip_motion(clip_rgb: np.ndarray) -> float:
+        """Fast mean absolute pixel motion score (~0.3ms on CPU) to skip completely static clips."""
+        if len(clip_rgb) < 2:
+            return 0.0
+        indices = sorted({0, len(clip_rgb) // 2, len(clip_rgb) - 1})
+        small = [
+            cv2.resize(cv2.cvtColor(clip_rgb[i], cv2.COLOR_RGB2GRAY), (64, 48))
+            for i in indices
+        ]
+        diffs = [float(np.mean(cv2.absdiff(small[i], small[i + 1]))) for i in range(len(small) - 1)]
+        return max(diffs) if diffs else 0.0
+
     def _infer_clip(self, clip_rgb: np.ndarray) -> tuple[np.ndarray, float, list[dict[str, Any]]]:
+        motion_thresh = float(getattr(self.rt_cfg, "motion_gate_threshold", 0.0))
+        if motion_thresh > 0.0 and self._estimate_clip_motion(clip_rgb) < motion_thresh:
+            classes = self.runner.class_mapping.classes
+            probs = np.zeros(len(classes), dtype=np.float32)
+            normal_idx = classes.index("normal") if "normal" in classes else 0
+            probs[normal_idx] = 1.0
+            return probs, 0.2, []
+
         if self.roi_cropper is not None:
             rois, _ = self.roi_cropper.extract_clip_rois(clip_rgb, reset_tracker=True)
             batch = np.stack([self.runner.preprocessor(r.clip_rgb).numpy() for r in rois], axis=0)
@@ -287,8 +315,88 @@ class RealtimeDetector:
         latencies: list[float] = []
         fps_samples: list[float] = []
         events_out: list[dict[str, Any]] = []
+        state_lock = threading.Lock()
+        use_async = bool(getattr(self.rt_cfg, "async_inference", False)) and show_ui
+        worker_stop = threading.Event()
+        infer_thread: threading.Thread | None = None
+
+        def _process_one_window() -> bool:
+            nonlocal last_infer_ts, current_label, current_conf, current_uncertain
+            nonlocal current_latency_ms, current_rois, alert_banner_until
+            sampled = reader.sample_time_window(
+                window_duration_sec=self.rt_cfg.clip_duration_sec,
+                num_frames=prep.num_frames,
+                pad_mode=prep.pad_mode,
+            )
+            if sampled is None:
+                return False
+            clip_rgb, window_bgr_frames, _, _ = sampled
+            probs, latency_ms, roi_anns = self._infer_clip(clip_rgb)
+            done_ts = time.monotonic()
+            pred_lbl, _, conf, is_unc, prob_dict = self.smoother.update(probs)
+            cam_fps = reader.get_measured_fps()
+            event = self.event_detector.evaluate(
+                predicted_label=pred_lbl,
+                confidence=conf,
+                probabilities=prob_dict,
+                timestamp_sec=done_ts,
+                source=safe_source,
+            )
+            with state_lock:
+                last_infer_ts = done_ts
+                latencies.append(latency_ms)
+                current_label = pred_lbl
+                current_conf = conf
+                current_uncertain = is_unc
+                current_latency_ms = latency_ms
+                current_rois = roi_anns
+                if cam_fps > 0:
+                    fps_samples.append(cam_fps)
+                if event is not None:
+                    alert_banner_until = done_ts + 3.0
+                    if record_clips:
+                        clip_file = self._save_event_clip(window_bgr_frames, event)
+                        event.clip_path = str(clip_file) if clip_file is not None else None
+                    self._append_event_log(event, events_log_path)
+                    events_out.append(event.to_dict())
+            if event is not None:
+                if self.on_event is not None:
+                    try:
+                        self.on_event(event)
+                    except Exception as cb_exc:
+                        logger.warning("Event callback failed: %s", cb_exc)
+                logger.warning(
+                    "EVENT [%s] label=%s score=%.3f consecutive=%d source=%s clip=%s",
+                    event.event_id,
+                    event.label,
+                    event.confidence,
+                    event.consecutive_count,
+                    safe_source,
+                    event.clip_path or "disabled",
+                )
+            return True
+
+        def _async_worker() -> None:
+            while not worker_stop.is_set():
+                if stop_event is not None and stop_event.is_set():
+                    break
+                now_w = time.monotonic()
+                with state_lock:
+                    since_last = now_w - last_infer_ts
+                    count_done = len(latencies)
+                if max_inferences is not None and count_done >= max_inferences:
+                    break
+                if since_last >= self.rt_cfg.inference_interval_sec:
+                    _process_one_window()
+                else:
+                    worker_stop.wait(0.02)
 
         reader.start()
+        if use_async:
+            infer_thread = threading.Thread(
+                target=_async_worker, name="RealtimeAsyncInferThread", daemon=True
+            )
+            infer_thread.start()
         try:
             while True:
                 if stop_event is not None and stop_event.is_set():
@@ -297,75 +405,35 @@ class RealtimeDetector:
                 elapsed = now - session_start
                 if max_duration_sec is not None and elapsed >= max_duration_sec:
                     break
-                if max_inferences is not None and len(latencies) >= max_inferences:
+                with state_lock:
+                    done_count = len(latencies)
+                if max_inferences is not None and done_count >= max_inferences:
                     break
 
-                if (now - last_infer_ts) >= self.rt_cfg.inference_interval_sec:
-                    sampled = reader.sample_time_window(
-                        window_duration_sec=self.rt_cfg.clip_duration_sec,
-                        num_frames=prep.num_frames,
-                        pad_mode=prep.pad_mode,
-                    )
-                    if sampled is not None:
-                        clip_rgb, window_bgr_frames, _, _ = sampled
-                        probs, latency_ms, roi_anns = self._infer_clip(clip_rgb)
-                        last_infer_ts = time.monotonic()
-                        latencies.append(latency_ms)
-
-                        pred_lbl, _, conf, is_unc, prob_dict = self.smoother.update(probs)
-                        current_label = pred_lbl
-                        current_conf = conf
-                        current_uncertain = is_unc
-                        current_latency_ms = latency_ms
-                        current_rois = roi_anns
-
-                        cam_fps = reader.get_measured_fps()
-                        if cam_fps > 0:
-                            fps_samples.append(cam_fps)
-
-                        event = self.event_detector.evaluate(
-                            predicted_label=pred_lbl,
-                            confidence=conf,
-                            probabilities=prob_dict,
-                            timestamp_sec=last_infer_ts,
-                            source=safe_source,
-                        )
-                        if event is not None:
-                            alert_banner_until = last_infer_ts + 3.0
-                            if record_clips:
-                                clip_file = self._save_event_clip(window_bgr_frames, event)
-                                event.clip_path = str(clip_file) if clip_file is not None else None
-                            self._append_event_log(event, events_log_path)
-                            events_out.append(event.to_dict())
-                            if self.on_event is not None:
-                                try:
-                                    self.on_event(event)
-                                except Exception as cb_exc:
-                                    logger.warning("Event callback failed: %s", cb_exc)
-                            logger.warning(
-                                "EVENT [%s] label=%s score=%.3f consecutive=%d source=%s clip=%s",
-                                event.event_id,
-                                event.label,
-                                event.confidence,
-                                event.consecutive_count,
-                                safe_source,
-                                event.clip_path or "disabled",
-                            )
+                if not use_async and (now - last_infer_ts) >= self.rt_cfg.inference_interval_sec:
+                    _process_one_window()
 
                 if show_ui:
                     latest = reader.get_latest_frame()
                     if latest is not None:
+                        with state_lock:
+                            lbl_snap = current_label
+                            conf_snap = current_conf
+                            unc_snap = current_uncertain
+                            lat_snap = current_latency_ms
+                            rois_snap = list(current_rois)
+                            banner_snap = alert_banner_until
                         hud = self._draw_hud(
                             frame=latest.frame_bgr,
-                            label=current_label,
-                            confidence=current_conf,
-                            is_uncertain=current_uncertain,
+                            label=lbl_snap,
+                            confidence=conf_snap,
+                            is_uncertain=unc_snap,
                             camera_fps=reader.get_measured_fps(),
-                            latency_ms=current_latency_ms,
-                            alert_active=(time.monotonic() < alert_banner_until),
+                            latency_ms=lat_snap,
+                            alert_active=(time.monotonic() < banner_snap),
                             safe_source=safe_source,
                             backend=self.runner.backend_name,
-                            roi_annotations=current_rois,
+                            roi_annotations=rois_snap,
                         )
                         cv2.imshow(self.rt_cfg.window_title, hud)
                     key = cv2.waitKey(15) & 0xFF
@@ -375,7 +443,9 @@ class RealtimeDetector:
                 else:
                     time.sleep(0.02)
 
-                if reader.is_eof and reader.buffer_length > 0 and len(latencies) > 0:
+                with state_lock:
+                    done_count = len(latencies)
+                if reader.is_eof and reader.buffer_length > 0 and done_count > 0:
                     break
                 if reader.is_eof and reader.buffer_length == 0:
                     break
@@ -383,6 +453,9 @@ class RealtimeDetector:
         except KeyboardInterrupt:
             logger.info("Realtime inference interrupted by Ctrl+C; cleaning up resources.")
         finally:
+            worker_stop.set()
+            if infer_thread is not None and infer_thread.is_alive():
+                infer_thread.join(timeout=3.0)
             active_decoder = reader.active_decoder
             reader.stop()
             if show_ui:

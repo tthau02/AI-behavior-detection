@@ -35,6 +35,7 @@ datasets/raw/shoplifting/*
 !datasets/raw/shoplifting/.gitkeep
 datasets/manifests/*
 !datasets/manifests/.gitkeep
+datasets/manifests_*/
 
 # Checkpoints & model exports
 checkpoints/**/*.pth
@@ -43,6 +44,9 @@ checkpoints/**/*.onnx
 checkpoints/**/*.onnx.data
 checkpoints/**/*.json
 !checkpoints/.gitkeep
+!checkpoints/exported/
+!checkpoints/exported/multiclass_3cls_int8.onnx
+!checkpoints/exported/multiclass_3cls_int8.metadata.json
 
 # Outputs, logs, TensorBoard, event clips
 outputs/*

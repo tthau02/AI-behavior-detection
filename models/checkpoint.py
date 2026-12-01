@@ -192,3 +192,73 @@ def load_model_for_inference(
         checkpoint=ckpt,
         checkpoint_path=path,
     )
+
+
+def export_inference_checkpoint(
+    checkpoint_path: str | Path,
+    output_path: str | Path,
+    fp16: bool = False,
+) -> dict[str, Any]:
+    """Create a slim inference-only .pth by stripping optimizer, scheduler, scaler, and RNG states.
+
+    Reduces R3D-18 checkpoint size from ~398 MB (with AdamW moments) down to ~133 MB (FP32)
+    or ~66 MB (FP16) with zero loss of inference metadata.
+    """
+    src = Path(checkpoint_path)
+    dst = Path(output_path)
+    ckpt = load_checkpoint(src, map_location="cpu")
+
+    state_dict = ckpt["model_state_dict"]
+    if fp16:
+        slim_weights = {
+            k: (v.half() if isinstance(v, torch.Tensor) and v.is_floating_point() else v)
+            for k, v in state_dict.items()
+        }
+    else:
+        slim_weights = state_dict
+
+    slim_payload: dict[str, Any] = {
+        "checkpoint_version": ckpt.get("checkpoint_version", CHECKPOINT_SCHEMA_VERSION),
+        "saved_at": datetime.now(timezone.utc).isoformat(),
+        "inference_only": True,
+        "weights_dtype": "float16" if fp16 else "float32",
+        "model_architecture": ckpt["model_architecture"],
+        "model_version": ckpt.get("model_version", "1.0.0"),
+        "model_kwargs": ckpt.get("model_kwargs") or {},
+        "model_state_dict": slim_weights,
+        "epoch": int(ckpt.get("epoch", 0)),
+        "best_metric": float(ckpt.get("best_metric", 0.0)),
+        "best_metric_name": str(ckpt.get("best_metric_name", "macro_f1")),
+        "class_mapping": ckpt["class_mapping"],
+        "preprocessing": ckpt["preprocessing"],
+        "calibration": ckpt.get("calibration") or {},
+        "config": ckpt.get("config") or {},
+        "metadata": {
+            **(ckpt.get("metadata") or {}),
+            "stripped_training_state": True,
+            "source_checkpoint": str(src.resolve()),
+        },
+    }
+
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=str(dst.parent), suffix=".tmp.pth")
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+    try:
+        torch.save(slim_payload, tmp_path)
+        os.replace(tmp_path, dst)
+    except Exception as exc:
+        if tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+        raise CheckpointError(f"Failed saving slim inference checkpoint '{dst}': {exc}") from exc
+
+    src_mb = round(src.stat().st_size / (1024.0 * 1024.0), 2)
+    dst_mb = round(dst.stat().st_size / (1024.0 * 1024.0), 2)
+    return {
+        "source_path": str(src.resolve()),
+        "output_path": str(dst.resolve()),
+        "weights_dtype": "float16" if fp16 else "float32",
+        "source_size_mb": src_mb,
+        "output_size_mb": dst_mb,
+        "compression_ratio": round(src_mb / max(0.01, dst_mb), 2),
+    }

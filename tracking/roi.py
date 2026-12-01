@@ -77,10 +77,18 @@ class InteractionROICropper:
         _, frame_h, frame_w, _ = clip_rgb.shape
         per_frame_tracks: list[list[TrackedPerson]] = []
         track_envelopes: dict[int, list[float]] = {}
+        stride = max(1, int(self.config.detect_stride))
+        num_frames = len(clip_rgb)
+        last_tracks: list[TrackedPerson] = []
 
-        for frame in clip_rgb:
-            dets = self.detector.detect(frame)
-            tracks = self.tracker.update(dets)
+        for idx, frame in enumerate(clip_rgb):
+            run_det = (stride == 1) or (idx % stride == 0) or (idx == num_frames - 1)
+            if run_det:
+                dets = self.detector.detect(frame)
+                tracks = self.tracker.update(dets)
+                last_tracks = tracks
+            else:
+                tracks = last_tracks
             per_frame_tracks.append(tracks)
             for trk in tracks:
                 if trk.track_id not in track_envelopes:

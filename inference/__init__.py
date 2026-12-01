@@ -20,6 +20,7 @@ from inference.postprocess import (
     apply_confidence_threshold,
 )
 from inference.predictor import VideoPredictionResult, VideoPredictor
+from inference.quantizer import ONNXQuantizationResult, quantize_onnx_model
 from inference.realtime import (
     RealtimeDetector,
     RealtimeSessionSummary,
@@ -34,6 +35,7 @@ __all__ = [
     "FramePacket",
     "ONNXExportResult",
     "ONNXExporter",
+    "ONNXQuantizationResult",
     "ONNXRuntimeBehaviorRunner",
     "PredictionSmoother",
     "PyTorchBehaviorRunner",
@@ -51,5 +53,6 @@ __all__ = [
     "create_inference_runner",
     "export_onnx_to_tensorrt",
     "is_ffmpeg_nvdec_available",
+    "quantize_onnx_model",
     "softmax_with_temperature",
 ]

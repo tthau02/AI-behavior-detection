@@ -282,6 +282,7 @@ class ONNXRuntimeBehaviorRunner(BaseInferenceRunner):
         metadata_path: str | Path | None = None,
         use_cuda: bool = True,
         require_cuda: bool = True,
+        cpu_threads: int | None = None,
     ) -> None:
         self.onnx_path = Path(onnx_path)
         if not self.onnx_path.exists():
@@ -309,6 +310,16 @@ class ONNXRuntimeBehaviorRunner(BaseInferenceRunner):
 
         sess_opts = ort.SessionOptions()
         sess_opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        if not use_cuda:
+            # Tune thread count to physical cores (avoids hyper-threading thrash on 4-core Intel CPUs)
+            resolved_threads = (
+                max(1, int(cpu_threads))
+                if cpu_threads is not None
+                else max(1, min(4, (os.cpu_count() or 4) // 2 or 2))
+            )
+            sess_opts.intra_op_num_threads = resolved_threads
+            sess_opts.inter_op_num_threads = 1
+            sess_opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
 
         if use_cuda:
             providers: list[Any] = [
@@ -444,12 +455,15 @@ def create_inference_runner(
     metadata_path: str | Path | None = None,
     device: str = "cuda",
     amp_enabled: bool = True,
+    cpu_threads: int | None = None,
 ) -> BaseInferenceRunner:
     """Factory creating PyTorch, ONNX Runtime CUDA/CPU, or TensorRT FP16 inference runners."""
     key = backend.strip().lower()
     if key == "pytorch":
         if checkpoint_path is None:
             raise InferenceError("checkpoint_path is required when backend='pytorch'.")
+        if device.strip().lower() == "cpu" and cpu_threads is not None:
+            torch.set_num_threads(max(1, int(cpu_threads)))
         return PyTorchBehaviorRunner(
             checkpoint_path=checkpoint_path,
             device=device,
@@ -472,6 +486,7 @@ def create_inference_runner(
             metadata_path=metadata_path,
             use_cuda=False,
             require_cuda=False,
+            cpu_threads=cpu_threads,
         )
     if key == "tensorrt":
         if tensorrt_engine_path is None or metadata_path is None:

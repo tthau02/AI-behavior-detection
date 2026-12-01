@@ -1,0 +1,73 @@
+# 3-Class Unified Behavior Profile (normal + fighting + shoplifting):
+#   - Train on NVIDIA RTX 3070 8GB (CUDA FP16, class-weighted CrossEntropyLoss)
+#   - Compress to lightweight ONNX INT8 (~32 MB for r3d_18, or ~3.5 MB for x3d_m)
+#   - Deploy smoothly on Intel Core i5-10400 CPU (6 physical cores / 12 threads, async worker, EMA smoothing, motion gate, stride=4 ROI)
+
+_base_: shoplifting_rtx3070_to_cpu.yaml
+
+phase: phase_2_multiclass_3cls_cpu
+
+paths:
+  raw_data_dir: datasets/raw
+  manifests_dir: datasets/manifests_3cls
+  checkpoints_dir: checkpoints/multiclass_3cls_gpu
+  outputs_dir: outputs/multiclass_3cls_gpu
+  logs_dir: outputs/multiclass_3cls_gpu/logs
+  tensorboard_dir: outputs/multiclass_3cls_gpu/tensorboard
+  events_dir: outputs/multiclass_3cls_gpu/events
+
+dataset:
+  classes:
+    - normal
+    - fighting
+    - shoplifting
+  auto_discover_classes: false
+
+preprocessing:
+  # 3.0s balances fast fighting bursts (~2s) and shelf-to-pocket shoplifting (~3s)
+  num_frames: 16
+  image_size: 128
+  resize_short_side: 144
+  channels: 3
+  clip_duration_sec: 3.0
+  pad_mode: repeat_last
+
+evaluation:
+  split: test
+  batch_size: 4
+  num_workers: 2
+  alert_class: shoplifting
+  output_dir: outputs/multiclass_3cls_gpu/evaluation
+
+calibration:
+  enabled: true
+  split: val
+  alert_class: shoplifting
+  max_fpr: 0.05
+  output_dir: outputs/multiclass_3cls_gpu/calibration
+
+acceleration:
+  backend: onnx_cpu
+  onnx_path: checkpoints/exported/multiclass_3cls_int8.onnx
+  fp16: false
+  nvdec_enabled: false
+  cpu_threads: 6                # Tuned for 6 physical cores on Intel Core i5-10400
+
+inference:
+  device: cpu
+  window_duration_sec: 3.0
+  stride_sec: 1.0
+  confidence_threshold: 0.56
+  amp_enabled: false
+
+realtime:
+  device: cpu
+  clip_duration_sec: 3.0
+  confidence_threshold: 0.56
+  cpu_threads: 6
+  alert_classes:
+    - fighting
+    - shoplifting
+
+onnx:
+  output_path: checkpoints/exported/multiclass_3cls_fp32.onnx

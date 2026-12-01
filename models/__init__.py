@@ -3,6 +3,7 @@
 from models.base import BaseVideoModel
 from models.checkpoint import (
     LoadedModelBundle,
+    export_inference_checkpoint,
     load_checkpoint,
     load_model_for_inference,
     save_checkpoint,
@@ -24,6 +25,7 @@ __all__ = [
     "Swin3DTBehaviorModel",
     "VideoMAEBehaviorModel",
     "X3DMBehaviorModel",
+    "export_inference_checkpoint",
     "load_checkpoint",
     "load_model_for_inference",
     "save_checkpoint",

@@ -1,0 +1,120 @@
+# Shoplifting + Multi-Behavior Profile:
+#   - Train on NVIDIA RTX 3070 8GB (CUDA FP16)
+#   - Compress to lightweight ONNX INT8 (~3.5 MB for x3d_m, or ~32 MB for r3d_18)
+#   - Deploy smoothly on Intel Core i3/i5 10100 CPU (async worker, EMA smoothing, motion gate, stride=4 ROI)
+
+_base_: phase2_rtx3070.yaml
+
+phase: phase_2_shoplifting_cpu
+
+paths:
+  raw_data_dir: datasets/raw
+  manifests_dir: datasets/manifests_shoplifting
+  checkpoints_dir: checkpoints/shoplifting
+  outputs_dir: outputs/shoplifting
+  logs_dir: outputs/shoplifting/logs
+  tensorboard_dir: outputs/shoplifting/tensorboard
+  events_dir: outputs/shoplifting/events
+
+dataset:
+  # Switch to [normal, fighting, shoplifting] for unified 3-class detection,
+  # or keep [normal, shoplifting] for dedicated retail shoplifting detection.
+  classes:
+    - normal
+    - shoplifting
+  train_ratio: 0.70
+  val_ratio: 0.15
+  test_ratio: 0.15
+  seed: 42
+  deduplicate_by_hash: true
+
+preprocessing:
+  # Longer clip (3.5s) and slightly sharper crop (128x128) capture shelf-to-pocket motions better
+  # while staying fast enough for Intel Core i3/i5 10100 CPU when quantized to ONNX INT8.
+  num_frames: 16
+  image_size: 128
+  resize_short_side: 144
+  channels: 3
+  clip_duration_sec: 3.5
+  pad_mode: repeat_last
+
+model:
+  # x3d_m: 2.95M params -> ~12 MB ONNX FP32 / ~3.5 MB ONNX INT8 (ideal for CPU i3/i5 10100)
+  # Alternative: r3d_18 (pretrained Kinetics-400 -> ~127 MB FP32 / ~32 MB ONNX INT8)
+  architecture: r3d_18
+  version: "2.1.0"
+  pretrained: true
+  dropout: 0.3
+
+training:
+  device: cuda
+  epochs: 30
+  batch_size: 4
+  grad_accum_steps: 4
+  learning_rate: 0.00008
+  weight_decay: 0.02
+  use_class_weights: true       # Important because retail normal clips outnumber shoplifting clips
+  label_smoothing: 0.05
+  amp_enabled: true
+  amp_dtype: float16
+  early_stopping_patience: 7
+  best_metric: macro_f1
+  num_workers: 2
+
+evaluation:
+  split: test
+  batch_size: 4
+  num_workers: 2
+  alert_class: shoplifting
+
+calibration:
+  enabled: true
+  split: val
+  alert_class: shoplifting
+  max_fpr: 0.05
+  output_dir: outputs/calibration_shoplifting
+
+detection:
+  enabled: false                # Enable with --roi-tracking for wide-angle store aisles
+  detector_backend: yolo
+  yolo_model: yolo11n.pt
+  person_conf_threshold: 0.35
+  device: cpu
+  detect_stride: 4              # Run YOLO on 4/16 frames (4x faster on CPU!)
+  min_cluster_persons: 1
+  max_rois_per_window: 2
+  min_roi_size: 48
+
+acceleration:
+  backend: onnx_cpu
+  onnx_path: checkpoints/exported/shoplifting_int8.onnx
+  fp16: false
+  nvdec_enabled: false
+  cpu_threads: 4                # Tuned for 4-core Intel Core i3-10100 / i5-10400
+
+realtime:
+  device: cpu
+  clip_duration_sec: 3.5
+  max_buffer_frames: 180
+  inference_interval_sec: 0.35
+  confidence_threshold: 0.65
+  smoothing_window: 2
+  smoothing_method: ema         # Fast reaction for brief shelf-to-pocket concealment
+  ema_alpha: 0.65
+  min_consecutive_detections: 2
+  event_cooldown_sec: 12.0
+  alert_classes:
+    - shoplifting
+  save_event_clips: true
+  async_inference: true         # Non-blocking background inference so CPU display stays smooth
+  motion_gate_threshold: 2.0    # Skip 3D CNN when aisle is completely still (saves 70-90% CPU)
+  cpu_threads: 4
+  amp_enabled: false
+
+onnx:
+  opset_version: 18
+  dynamic_batch: true
+  atol: 0.001
+  rtol: 0.001
+  output_path: checkpoints/exported/shoplifting_fp32.onnx
+  verify_batch_sizes: [1, 2]
