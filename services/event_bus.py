@@ -72,6 +72,12 @@ class InMemoryEventBus(EventPublisher):
             items = [e for e in items if str(e.get("label", "")).lower() == label.lower()]
         return items[-max(1, int(limit)) :]
 
+    def clear(self) -> int:
+        with self._lock:
+            cleared = len(self._history)
+            self._history.clear()
+        return cleared
+
     def subscribe_sync(self, maxsize: int = 100) -> queue.Queue[dict[str, Any]]:
         q: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=maxsize)
         with self._lock:
@@ -114,12 +120,25 @@ class FileJSONLQueuePublisher(EventPublisher):
                 fh.write(line)
                 fh.flush()
 
+    def clear(self) -> None:
+        with self._lock:
+            if self.file_path.exists():
+                self.file_path.unlink()
+
 
 class WebhookEventPublisher(EventPublisher):
-    """Non-blocking HTTP webhook publisher to push events to ASP.NET Core or broker gateways."""
+    """Non-blocking HTTP webhook publisher to push events to backend or broker gateways."""
 
-    def __init__(self, webhook_url: str, timeout_sec: float = 5.0, max_queue: int = 200) -> None:
-        self.webhook_url = str(webhook_url)
+    def __init__(
+        self,
+        webhook_url: str | None = None,
+        timeout_sec: float = 5.0,
+        max_queue: int = 200,
+        webhook_secret: str | None = None,
+    ) -> None:
+        self._config_lock = threading.Lock()
+        self.webhook_url: str | None = str(webhook_url).strip() if webhook_url else None
+        self.webhook_secret: str | None = str(webhook_secret).strip() if webhook_secret else None
         self.timeout_sec = float(timeout_sec)
         self._queue: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=max_queue)
         self._stop = threading.Event()
@@ -128,7 +147,25 @@ class WebhookEventPublisher(EventPublisher):
         )
         self._worker.start()
 
+    def configure(self, webhook_url: str | None, webhook_secret: str | None = None) -> None:
+        """Dynamically set or clear the target webhook URL and optional shared secret."""
+        with self._config_lock:
+            self.webhook_url = str(webhook_url).strip() if webhook_url else None
+            if webhook_secret is not None:
+                self.webhook_secret = str(webhook_secret).strip() or None
+
+    def current_target(self) -> dict[str, Any]:
+        with self._config_lock:
+            return {
+                "configured": bool(self.webhook_url),
+                "webhook_url": self.webhook_url,
+                "has_secret": bool(self.webhook_secret),
+            }
+
     def publish(self, event: dict[str, Any]) -> None:
+        with self._config_lock:
+            if not self.webhook_url:
+                return
         payload = _sanitize_event_payload(event)
         try:
             self._queue.put_nowait(payload)
@@ -149,8 +186,14 @@ class WebhookEventPublisher(EventPublisher):
                     payload = self._queue.get(timeout=0.5)
                 except queue.Empty:
                     continue
+                with self._config_lock:
+                    target_url = self.webhook_url
+                    secret = self.webhook_secret
+                if not target_url:
+                    continue
+                headers = {"X-AI-Webhook-Secret": secret} if secret else None
                 try:
-                    resp = client.post(self.webhook_url, json=payload)
+                    resp = client.post(target_url, json=payload, headers=headers)
                     if resp.status_code >= 400:
                         logger.warning(
                             "Webhook POST returned HTTP %d for event %s",
@@ -198,11 +241,15 @@ def _safe_async_put(aq: asyncio.Queue[dict[str, Any]], payload: dict[str, Any]) 
             pass
 
 
+def _sanitize_value(value: Any) -> Any:
+    if isinstance(value, str):
+        return redact_text_credentials(value)
+    if isinstance(value, dict):
+        return {k: _sanitize_value(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_sanitize_value(v) for v in value]
+    return value
+
+
 def _sanitize_event_payload(event: dict[str, Any]) -> dict[str, Any]:
-    cleaned: dict[str, Any] = {}
-    for k, v in event.items():
-        if isinstance(v, str):
-            cleaned[k] = redact_text_credentials(v)
-        else:
-            cleaned[k] = v
-    return cleaned
+    return {k: _sanitize_value(v) for k, v in event.items()}

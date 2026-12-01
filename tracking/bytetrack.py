@@ -69,6 +69,43 @@ def compute_iou_matrix(boxes_a: np.ndarray, boxes_b: np.ndarray) -> np.ndarray:
     return np.where(union > 1e-6, inter / np.maximum(union, 1e-6), 0.0).astype(np.float32)
 
 
+def are_boxes_interacting(
+    box_a: Sequence[float] | np.ndarray,
+    box_b: Sequence[float] | np.ndarray,
+    *,
+    distance_ratio: float = 0.60,
+    min_area_ratio: float = 0.30,
+    min_height_ratio: float = 0.52,
+    min_overlap_iou: float = 0.12,
+) -> bool:
+    """Return True only when two boxes overlap meaningfully or sit closely at compatible depth scale."""
+    x1a, y1a, x2a, y2a = float(box_a[0]), float(box_a[1]), float(box_a[2]), float(box_a[3])
+    x1b, y1b, x2b, y2b = float(box_b[0]), float(box_b[1]), float(box_b[2]), float(box_b[3])
+    wa, ha = max(1.0, x2a - x1a), max(1.0, y2a - y1a)
+    wb, hb = max(1.0, x2b - x1b), max(1.0, y2b - y1b)
+    area_a, area_b = wa * ha, wb * hb
+    h_ratio = min(ha, hb) / max(ha, hb)
+    area_ratio = min(area_a, area_b) / max(area_a, area_b)
+
+    inter_w = max(0.0, min(x2a, x2b) - max(x1a, x1b))
+    inter_h = max(0.0, min(y2a, y2b) - max(y1a, y1b))
+    inter = inter_w * inter_h
+    iou = inter / max(area_a + area_b - inter, 1e-6)
+    if iou >= min_overlap_iou:
+        return h_ratio >= 0.45
+
+    if area_ratio < min_area_ratio or h_ratio < min_height_ratio:
+        return False
+    if distance_ratio <= 0.0:
+        return iou >= 0.04 and h_ratio >= 0.52
+
+    acx, acy = 0.5 * (x1a + x2a), 0.5 * (y1a + y2a)
+    bcx, bcy = 0.5 * (x1b + x2b), 0.5 * (y1b + y2b)
+    dist = float(np.hypot(acx - bcx, acy - bcy))
+    min_diag = min(float(np.hypot(wa, ha)), float(np.hypot(wb, hb)))
+    return dist <= float(distance_ratio) * max(min_diag, 1.0)
+
+
 def _xyxy_to_xyah(box: np.ndarray) -> np.ndarray:
     w = max(1.0, float(box[2] - box[0]))
     h = max(1.0, float(box[3] - box[1]))

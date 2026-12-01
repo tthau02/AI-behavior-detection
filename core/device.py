@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import platform
 from contextlib import nullcontext
 from dataclasses import asdict, dataclass
@@ -10,6 +11,26 @@ from typing import Any, ContextManager
 import torch
 
 from core.exceptions import CUDAUnavailableError, DeviceError
+
+
+def configure_cpu_threads(requested_threads: int = 0) -> int:
+    """Set PyTorch CPU parallelism before model execution.
+
+    Zero uses all logical processors available to the process. Inter-op work is
+    kept to one thread to avoid oversubscribing the intra-op worker pool.
+    """
+    if requested_threads < 0:
+        raise DeviceError("CPU thread count must be 0 (auto) or a positive integer.")
+
+    available = max(1, os.cpu_count() or 1)
+    threads = available if requested_threads == 0 else min(requested_threads, available)
+    torch.set_num_threads(threads)
+    try:
+        torch.set_num_interop_threads(1)
+    except RuntimeError:
+        # PyTorch only allows this setting before parallel work has started.
+        pass
+    return threads
 
 
 @dataclass(frozen=True)

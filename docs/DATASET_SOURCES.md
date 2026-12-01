@@ -1,31 +1,27 @@
-# Nguồn Dataset Huấn luyện
+# Nguồn Dataset Huấn luyện Đa Hành Vi
 
-## Surveillance Camera Fight Dataset
-
+## 1. Surveillance Camera Fight Dataset (Bạo lực / Xô xát & Bình thường)
 - Nguồn: [seymanurakti/fight-detection-surv-dataset](https://github.com/seymanurakti/fight-detection-surv-dataset)
-- Phiên bản Git đã tải: `ff83b7c521e5ca4eb67a212cc42dbc54f39d6290`
-- Bài báo được tác giả yêu cầu trích dẫn: Ş. Aktı, G.A. Tataroğlu, H.K. Ekenel, “Vision-based Fight Detection From Surveillance Cameras,” IPTA 2019.
-- Mô tả của repo: 300 video dài khoảng 2 giây, gồm 150 fight và 150 non-fight.
-- Giấy phép trong repo là MIT cho phần “Software and associated documentation files”. Giấy phép không nói rõ phạm vi áp dụng lên từng video; video được cắt từ nội dung YouTube. Hãy xác minh quyền sử dụng riêng của media trước khi phân phối, xuất bản hoặc sử dụng thương mại.
-- Dữ liệu được tải để sử dụng cục bộ trong workspace này. Không commit hoặc push video lên GitHub.
+- Giấy phép phần mềm & tài liệu repo: MIT (video được cắt từ nội dung CCTV/YouTube phục vụ nghiên cứu; giữ nguyên thuộc tính nguồn `videos.txt`).
+- Đóng góp vào `datasets/raw/`: **150** video `fighting` + **150** video `normal` với `source_group_id` theo URL nguồn trong `videos.txt`.
 
-## Bản sao cục bộ và kiểm tra
+## 2. Retail Shoplifting Video Dataset (`34data/shoplifting-videos` trên Hugging Face)
+- Nguồn: [34data/shoplifting-videos](https://huggingface.co/datasets/34data/shoplifting-videos)
+- Đóng góp vào `datasets/raw/`: **129** clip hành vi trộm cắp đồ trong cửa hàng (`shop_lifter_*.mp4` → `shoplifting`) và **130** clip mua sắm bình thường không trùng lặp (`shop_lifter_n_*.mp4` → `normal`), gom nhóm nguồn theo ID gốc để chống rò rỉ train/val/test.
 
-Các video được sao chép, không chỉnh sửa, vào `datasets/raw/fighting/` và `datasets/raw/normal/`. Thư mục nguồn tải nằm trong `datasets/downloads/surveillance-fight-source/` và được `.gitignore` loại trừ.
+## 3. UCF-Crime Annotated Subclips (Cắt đúng đoạn hành vi theo mốc thời gian chuẩn)
+- Nguồn video: [ertiaM/Anomaly_Detection_in_Surveillance_Videos](https://huggingface.co/datasets/ertiaM/Anomaly_Detection_in_Surveillance_Videos)
+- Mốc thời gian chuẩn: [Temporal_Anomaly_Annotation_for_Testing_Videos.txt](https://huggingface.co/datasets/jinmang2/ucf_crime)
+- Đóng góp vào `datasets/raw/`: cắt đúng các phân đoạn hành vi từ 21 video `<= 38 MB` đã gán nhãn thời gian (`35` clip `shoplifting`, `15` clip `fighting`, và `14` clip `normal` nằm cách vùng sự kiện >= 150 khung hình), tất cả dùng chung `source_group_id` theo video gốc.
 
-`datasets/raw/metadata.csv` ánh xạ từng đường dẫn clip tới `source_group_id` dựa trên các URL/nhóm nguồn ghi trong `videos.txt`. Nhờ vậy, các clip lấy từ cùng video nguồn luôn nằm cùng một split.
-
-Kết quả chạy `scripts/prepare_dataset.py --config configs/rtx3070.yaml`:
+## Kết quả kiểm tra Manifest (`configs/multiclass_3cls_cpu.yaml`)
 
 | Kiểm tra | Kết quả |
 |---|---:|
-| Video hợp lệ | 300 / 300 |
-| Fighting / normal | 150 / 150 |
+| Tổng video hợp lệ | 629 / 629 |
+| Lớp `normal` (train / val / test) | 210 / 45 / 45 (tổng 300) |
+| Lớp `fighting` (train / val / test) | 115 / 25 / 25 (tổng 165) |
+| Lớp `shoplifting` (train / val / test) | 114 / 25 / 25 (tổng 164) |
 | Video lỗi / trùng SHA-256 | 0 / 0 |
-| Số nhóm nguồn (normal / fighting) | 41 / 43 |
-| Train (normal / fighting) | 103 / 104 |
-| Validation (normal / fighting) | 24 / 23 |
-| Test (normal / fighting) | 23 / 23 |
+| Nhóm chưa gán nguồn (`fallback_ungrouped`) | 0 |
 | Leakage audit | Pass |
-
-Các kết quả trên xác nhận chất lượng đọc và chia tập của pipeline, không xác nhận độ chính xác ngoài thực tế. Bộ dữ liệu nhỏ và được tạo từ nguồn web; cần đánh giá chéo trên dữ liệu giám sát thực tế phù hợp với môi trường triển khai.

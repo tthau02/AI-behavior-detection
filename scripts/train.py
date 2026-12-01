@@ -42,6 +42,12 @@ def parse_args() -> argparse.Namespace:
         help="Path to checkpoint (.pth) to resume training from.",
     )
     parser.add_argument(
+        "--init-weights",
+        type=str,
+        default=None,
+        help="Path to checkpoint (.pth) whose model weights initialize a fresh fine-tuning run.",
+    )
+    parser.add_argument(
         "--device",
         type=str,
         default=None,
@@ -122,6 +128,7 @@ def main() -> int:
         summary = engine.fit(
             resume_path=args.resume,
             smoke_test_batches=args.smoke_test_batches,
+            init_weights_path=args.init_weights,
         )
 
         print("\n=== Training Summary ===")

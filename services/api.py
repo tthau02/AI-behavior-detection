@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field, model_validator
 
 from core.config import AppConfig, DetectionTrackingConfig
 from core.constants import PRIVACY_AND_SAFETY_NOTICE
@@ -20,7 +23,12 @@ from inference.stream_reader import is_ffmpeg_nvdec_available
 import models  # noqa: F401
 from models.factory import ModelFactory
 from services.camera_manager import CameraSpec, MultiCameraOrchestrator
-from services.event_bus import CompositeEventPublisher, EventPublisher, InMemoryEventBus
+from services.event_bus import (
+    CompositeEventPublisher,
+    EventPublisher,
+    InMemoryEventBus,
+    WebhookEventPublisher,
+)
 
 
 class VideoPredictRequest(BaseModel):
@@ -32,20 +40,44 @@ class VideoPredictRequest(BaseModel):
     detector_backend: str = Field(default="yolo", pattern="^(yolo|motion_fallback)$")
 
 
+class ShopliftingZoneRequest(BaseModel):
+    x1: float = Field(ge=0.0, le=1.0)
+    y1: float = Field(ge=0.0, le=1.0)
+    x2: float = Field(ge=0.0, le=1.0)
+    y2: float = Field(ge=0.0, le=1.0)
+
+    @model_validator(mode="after")
+    def validate_bounds(self) -> ShopliftingZoneRequest:
+        if self.x1 >= self.x2 or self.y1 >= self.y2:
+            raise ValueError("Shoplifting zone must have positive width and height.")
+        return self
+
+
 class CameraCreateRequest(BaseModel):
     camera_id: str = Field(..., min_length=1, max_length=64)
     source: str | int = Field(..., description="Webcam index, local video path, or RTSP URL.")
+    analysis_mode: str = Field(default="behavior", pattern="^(person_tracking|behavior)$")
     nvdec_enabled: bool = False
     roi_tracking_enabled: bool = False
     detector_backend: str = Field(default="yolo", pattern="^(yolo|motion_fallback)$")
-    inference_interval_sec: float = Field(default=0.5, gt=0.05)
+    inference_interval_sec: float | None = Field(default=None, gt=0.05)
     clip_duration_sec: float = Field(default=2.0, gt=0.2)
     confidence_threshold: float | None = Field(default=None, ge=0.0, le=1.0)
     smoothing_window: int = Field(default=3, ge=1)
     min_consecutive_detections: int = Field(default=2, ge=1)
     event_cooldown_sec: float = Field(default=10.0, ge=0.0)
+    alert_classes: list[str] | None = None
     pace_file_playback: bool = True
     loop_file: bool = False
+    replace_if_exists: bool = False
+    webhook_url: str | None = None
+    shoplifting_zone: ShopliftingZoneRequest | None = None
+    require_shoplifting_zone: bool = False
+
+
+class WebhookConfigRequest(BaseModel):
+    webhook_url: str | None = Field(default=None, description="Target HTTP URL for behavior alert webhooks.")
+    webhook_secret: str | None = None
 
 
 def create_app(
@@ -54,12 +86,18 @@ def create_app(
     event_bus: InMemoryEventBus | None = None,
     extra_publishers: list[EventPublisher] | None = None,
     orchestrator: MultiCameraOrchestrator | None = None,
+    webhook_publisher: WebhookEventPublisher | None = None,
 ) -> FastAPI:
     """Build FastAPI REST + WebSocket application wired to the shared inference runner."""
     bus = event_bus or InMemoryEventBus()
-    publisher: EventPublisher = (
-        CompositeEventPublisher([bus, *extra_publishers]) if extra_publishers else bus
+    webhook_pub = webhook_publisher or WebhookEventPublisher(
+        webhook_url=config.service.webhook_url,
+        webhook_secret=config.service.webhook_secret,
     )
+    extra = list(extra_publishers or [])
+    if webhook_pub not in extra:
+        extra.append(webhook_pub)
+    publisher: EventPublisher = CompositeEventPublisher([bus, *extra])
     cam_manager = orchestrator or MultiCameraOrchestrator(
         runner=runner, config=config, publisher=publisher
     )
@@ -92,6 +130,7 @@ def create_app(
     app.state.config = config
     app.state.event_bus = bus
     app.state.orchestrator = cam_manager
+    app.state.webhook_publisher = webhook_pub
 
     @app.get("/api/v1/health")
     def health_check() -> dict[str, Any]:
@@ -160,25 +199,45 @@ def create_app(
         cams = [c.to_dict() for c in cam_manager.list_cameras()]
         return {"count": len(cams), "max_cameras": cam_manager.max_cameras, "cameras": cams}
 
+    @app.get("/api/v1/webhook")
+    def get_webhook_config() -> dict[str, Any]:
+        return webhook_pub.current_target()
+
+    @app.post("/api/v1/webhook")
+    def set_webhook_config(req: WebhookConfigRequest) -> dict[str, Any]:
+        webhook_pub.configure(req.webhook_url, webhook_secret=req.webhook_secret)
+        return webhook_pub.current_target()
+
     @app.post("/api/v1/cameras", status_code=201)
     def add_camera(req: CameraCreateRequest) -> dict[str, Any]:
         try:
+            if req.webhook_url:
+                webhook_pub.configure(req.webhook_url)
+            zone = req.shoplifting_zone
             spec = CameraSpec(
                 camera_id=req.camera_id,
                 source=req.source,
+                analysis_mode=req.analysis_mode,
                 nvdec_enabled=req.nvdec_enabled,
                 roi_tracking_enabled=req.roi_tracking_enabled,
                 detector_backend=req.detector_backend,
-                inference_interval_sec=req.inference_interval_sec,
+                inference_interval_sec=(
+                    req.inference_interval_sec
+                    if req.inference_interval_sec is not None
+                    else config.realtime.inference_interval_sec
+                ),
                 clip_duration_sec=req.clip_duration_sec,
                 confidence_threshold=req.confidence_threshold,
                 smoothing_window=req.smoothing_window,
                 min_consecutive_detections=req.min_consecutive_detections,
                 event_cooldown_sec=req.event_cooldown_sec,
+                alert_classes=req.alert_classes,
                 pace_file_playback=req.pace_file_playback,
                 loop_file=req.loop_file,
+                shoplifting_zone=(zone.x1, zone.y1, zone.x2, zone.y2) if zone is not None else None,
+                require_shoplifting_zone=req.require_shoplifting_zone,
             )
-            status = cam_manager.add_camera(spec)
+            status = cam_manager.add_camera(spec, replace_if_exists=req.replace_if_exists)
             return status.to_dict()
         except BehaviorDetectionError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -198,6 +257,41 @@ def create_app(
     ) -> dict[str, Any]:
         events = bus.recent_events(limit=limit, camera_id=camera_id, label=label)
         return {"count": len(events), "events": events}
+
+    @app.delete("/api/v1/events")
+    def clear_events() -> dict[str, Any]:
+        """Xóa trắng toàn bộ sự kiện AI trong bộ nhớ, file hàng đợi và ảnh snapshot."""
+        deleted_events = bus.clear()
+        for pub in extra:
+            clear_fn = getattr(pub, "clear", None)
+            if callable(clear_fn):
+                clear_fn()
+
+        deleted_snapshots = 0
+        snapshot_dir = Path(config.service.snapshot_dir)
+        if snapshot_dir.exists() and snapshot_dir.is_dir():
+            for file_path in snapshot_dir.iterdir():
+                if file_path.is_file() and file_path.suffix.lower() in {".jpg", ".jpeg", ".png"}:
+                    try:
+                        file_path.unlink()
+                        deleted_snapshots += 1
+                    except OSError:
+                        pass
+
+        return {
+            "cleared": True,
+            "deleted_events": deleted_events,
+            "deleted_snapshots": deleted_snapshots,
+        }
+
+    @app.get("/api/v1/events/{event_id}/snapshot")
+    def get_event_snapshot(event_id: str) -> FileResponse:
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", event_id):
+            raise HTTPException(status_code=400, detail="Invalid event_id.")
+        snap_path = Path(config.service.snapshot_dir) / f"{event_id}.jpg"
+        if not snap_path.exists():
+            raise HTTPException(status_code=404, detail=f"Snapshot for event '{event_id}' not found.")
+        return FileResponse(path=str(snap_path), media_type="image/jpeg")
 
     @app.websocket("/ws/v1/events")
     async def websocket_events(ws: WebSocket) -> None:

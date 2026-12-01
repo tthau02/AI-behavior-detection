@@ -10,7 +10,7 @@ import cv2
 import numpy as np
 
 from core.config import DetectionTrackingConfig
-from tracking.bytetrack import ByteTracker, TrackedPerson, compute_iou_matrix
+from tracking.bytetrack import ByteTracker, TrackedPerson, are_boxes_interacting
 from tracking.detector import BasePersonDetector, build_person_detector
 
 
@@ -92,6 +92,18 @@ class InteractionROICropper:
                     env[2] = max(env[2], trk.x2)
                     env[3] = max(env[3], trk.y2)
 
+        return self.build_rois_from_envelopes(clip_rgb, track_envelopes), per_frame_tracks
+
+    def build_rois_from_envelopes(
+        self,
+        clip_rgb: np.ndarray,
+        track_envelopes: dict[int, list[float]],
+    ) -> list[InteractionROI]:
+        """Build clustered & expanded InteractionROI crops from pre-computed track envelopes."""
+        if clip_rgb.ndim != 4 or clip_rgb.shape[-1] != 3:
+            raise ValueError(f"Expected clip [T, H, W, 3], got shape {tuple(clip_rgb.shape)}.")
+
+        _, frame_h, frame_w, _ = clip_rgb.shape
         if not track_envelopes:
             fallback = InteractionROI(
                 roi_id=0,
@@ -101,7 +113,7 @@ class InteractionROICropper:
                 is_full_frame_fallback=True,
                 clip_rgb=clip_rgb,
             )
-            return [fallback], per_frame_tracks
+            return [fallback]
 
         # Cluster spatially proximal / overlapping tracks via connected components
         track_ids = sorted(track_envelopes.keys())
@@ -150,7 +162,7 @@ class InteractionROICropper:
                 is_full_frame_fallback=True,
                 clip_rgb=clip_rgb,
             )
-            return [fallback], per_frame_tracks
+            return [fallback]
 
         # Prioritize multi-person interaction clusters first, then larger foreground regions
         rois.sort(
@@ -163,26 +175,18 @@ class InteractionROICropper:
         capped = rois[: self.config.max_rois_per_window]
         for idx, roi in enumerate(capped):
             roi.roi_id = idx
-        return capped, per_frame_tracks
+        return capped
 
     def _cluster_tracks(self, track_ids: list[int], boxes: np.ndarray) -> list[list[int]]:
         n = len(track_ids)
         if n <= 1:
             return [list(track_ids)]
 
-        iou_mat = compute_iou_matrix(boxes, boxes)
-        centers = np.stack(
-            [0.5 * (boxes[:, 0] + boxes[:, 2]), 0.5 * (boxes[:, 1] + boxes[:, 3])], axis=1
-        )
-        diags = np.hypot(boxes[:, 2] - boxes[:, 0], boxes[:, 3] - boxes[:, 1])
-
         adj: dict[int, list[int]] = defaultdict(list)
         dist_ratio = float(self.config.interaction_distance_ratio)
         for i in range(n):
             for j in range(i + 1, n):
-                dist = float(np.hypot(centers[i, 0] - centers[j, 0], centers[i, 1] - centers[j, 1]))
-                ref_scale = max(float(diags[i]), float(diags[j]), 1.0)
-                if iou_mat[i, j] > 0.0 or dist <= dist_ratio * ref_scale:
+                if are_boxes_interacting(boxes[i], boxes[j], distance_ratio=dist_ratio):
                     adj[i].append(j)
                     adj[j].append(i)
 
@@ -218,9 +222,13 @@ class InteractionROICropper:
         cx = 0.5 * (x1 + x2)
         cy = 0.5 * (y1 + y2)
 
-        # Expand box symmetrically while keeping a near-square aspect friendly for 112x112 R3D/X3D
+        # Expand box while avoiding over-wide square inflation for narrow edge-of-frame boxes
         side = max(w, h, float(min_size)) * (1.0 + max(0.0, expand_ratio))
-        crop_w = min(float(frame_w), max(w * (1.0 + expand_ratio), min(side, float(frame_w))))
+        max_skinny_w = max(w * 2.4, float(min_size) * (1.0 + max(0.0, expand_ratio)))
+        crop_w = min(
+            float(frame_w),
+            max(w * (1.0 + expand_ratio), min(side, max_skinny_w)),
+        )
         crop_h = min(float(frame_h), max(h * (1.0 + expand_ratio), min(side, float(frame_h))))
 
         nx1 = int(round(max(0.0, cx - 0.5 * crop_w)))

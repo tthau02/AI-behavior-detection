@@ -17,7 +17,11 @@ from core.exceptions import InferenceError
 from core.logging import get_logger
 from data.video_io import iter_sliding_window_clips, probe_video
 from inference.accelerators import BaseInferenceRunner, PyTorchBehaviorRunner, create_inference_runner
-from inference.postprocess import WindowPrediction, apply_confidence_threshold
+from inference.postprocess import (
+    WindowPrediction,
+    apply_confidence_threshold,
+    suppress_label_probability,
+)
 from tracking.roi import InteractionROICropper, draw_tracking_overlay
 from utils.io import save_json_atomic
 
@@ -161,8 +165,13 @@ class VideoPredictor:
         roi_preds: list[dict[str, Any]] = []
         classes = self.runner.class_mapping.classes
         for roi, probs in zip(rois, batch_probs):
+            eff_probs = (
+                suppress_label_probability(probs, classes, "fighting", "normal")
+                if (roi.is_full_frame_fallback or roi.num_persons < 2)
+                else probs
+            )
             p_lbl, r_lbl, conf, is_unc, p_dict = apply_confidence_threshold(
-                probs=probs,
+                probs=eff_probs,
                 classes=classes,
                 threshold=confidence_threshold,
                 uncertain_label=uncertain_label,

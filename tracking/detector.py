@@ -31,6 +31,7 @@ class Detection:
     confidence: float
     class_id: int = 0
     class_name: str = "person"
+    keypoints: tuple[tuple[float, float, float], ...] | None = None
 
     @property
     def width(self) -> float:
@@ -124,7 +125,19 @@ class YOLOPersonDetector(BasePersonDetector):
 
         xyxy = boxes.xyxy.detach().cpu().numpy()
         confs = boxes.conf.detach().cpu().numpy()
-        for box, conf in zip(xyxy, confs):
+        kpts_data = None
+        if getattr(results[0], "keypoints", None) is not None and results[0].keypoints is not None:
+            k_obj = results[0].keypoints
+            if getattr(k_obj, "data", None) is not None and len(k_obj.data) == len(xyxy):
+                kpts_data = k_obj.data.detach().cpu().numpy()
+
+        for idx, (box, conf) in enumerate(zip(xyxy, confs)):
+            kpts: tuple[tuple[float, float, float], ...] | None = None
+            if kpts_data is not None:
+                kpts = tuple(
+                    (float(pt[0]), float(pt[1]), float(pt[2]) if len(pt) > 2 else 1.0)
+                    for pt in kpts_data[idx]
+                )
             detections.append(
                 Detection(
                     x1=float(box[0]),
@@ -134,6 +147,7 @@ class YOLOPersonDetector(BasePersonDetector):
                     confidence=float(conf),
                     class_id=0,
                     class_name="person",
+                    keypoints=kpts,
                 )
             )
         return detections

@@ -437,22 +437,50 @@ class ThreadedStreamReader:
                 frame_index=pkt.frame_index,
             )
 
+    def get_recent_tracking_frames(
+        self,
+        after_frame_index: int,
+        *,
+        sample_interval_sec: float,
+        max_age_sec: float,
+        max_samples: int,
+    ) -> list[FramePacket]:
+        """Return a bounded sample of unprocessed frames in capture order."""
+        with self._lock:
+            if not self._buffer or self._buffer[-1].frame_index <= after_frame_index:
+                return []
+            newest = self._buffer[-1]
+            selected = [newest]
+            oldest_allowed = newest.timestamp - max_age_sec
+            if after_frame_index >= 0 and max_samples > 1:
+                for packet in reversed(self._buffer):
+                    if packet.frame_index <= after_frame_index:
+                        break
+                    if packet.timestamp < oldest_allowed:
+                        break
+                    if selected[-1].timestamp - packet.timestamp >= sample_interval_sec:
+                        selected.append(packet)
+            if len(selected) > max_samples:
+                last_index = len(selected) - 1
+                selected = [selected[round(i * last_index / (max_samples - 1))] for i in range(max_samples)]
+        return [FramePacket(p.timestamp, p.frame_bgr.copy(), p.frame_index) for p in reversed(selected)]
+
     def sample_time_window(
         self,
         window_duration_sec: float,
         num_frames: int,
         pad_mode: str = "repeat_last",
+        *,
+        end_frame_index: int | None = None,
     ) -> tuple[np.ndarray, list[np.ndarray], float, float] | None:
         """Sample num_frames RGB frames spanning the most recent window_duration_sec."""
         with self._lock:
-            if not self._buffer:
+            candidates = [pkt for pkt in self._buffer if end_frame_index is None or pkt.frame_index <= end_frame_index]
+            if not candidates:
                 return None
-            latest_ts = self._buffer[-1].timestamp
+            latest_ts = candidates[-1].timestamp
             cutoff_ts = latest_ts - float(window_duration_sec)
-            window_packets = [pkt for pkt in self._buffer if pkt.timestamp >= cutoff_ts]
-            if not window_packets:
-                window_packets = [self._buffer[-1]]
-            selected_packets = list(window_packets)
+            selected_packets = [pkt for pkt in candidates if pkt.timestamp >= cutoff_ts]
 
         start_ts = selected_packets[0].timestamp
         end_ts = selected_packets[-1].timestamp

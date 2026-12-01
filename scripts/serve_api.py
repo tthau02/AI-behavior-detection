@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
@@ -11,6 +12,7 @@ from _bootstrap import ensure_project_root_on_path
 ensure_project_root_on_path()
 
 from core.config import load_config
+from core.device import configure_cpu_threads
 from core.exceptions import BehaviorDetectionError
 from core.logging import get_logger, setup_logging
 from inference.accelerators import create_inference_runner
@@ -72,6 +74,13 @@ def main() -> int:
         onnx_path = args.onnx or config.acceleration.onnx_path
         engine_path = args.engine or config.acceleration.tensorrt_engine_path
 
+        if backend == "pytorch" and device.strip().lower() == "cpu":
+            cpu_threads = configure_cpu_threads(config.service.cpu_threads)
+            logger.info(
+                "PyTorch CPU inference configured with %d intra-op threads",
+                cpu_threads,
+            )
+
         runner = create_inference_runner(
             backend=backend,
             checkpoint_path=args.weights,
@@ -82,15 +91,17 @@ def main() -> int:
         )
 
         bus = InMemoryEventBus()
-        extra_sinks: list[EventPublisher] = []
+        webhook_url = os.environ.get("AI_WEBHOOK_URL") or config.service.webhook_url
+        webhook_secret = os.environ.get("AI_WEBHOOK_SECRET") or config.service.webhook_secret
+        webhook_pub = WebhookEventPublisher(
+            webhook_url=webhook_url,
+            webhook_secret=webhook_secret,
+        )
+        extra_sinks: list[EventPublisher] = [webhook_pub]
         if config.service.queue_backend == "file_jsonl":
             extra_sinks.append(FileJSONLQueuePublisher(config.service.queue_file_path))
-        elif config.service.queue_backend == "webhook" and config.service.webhook_url:
-            extra_sinks.append(WebhookEventPublisher(config.service.webhook_url))
 
-        publisher: EventPublisher = (
-            CompositeEventPublisher([bus, *extra_sinks]) if extra_sinks else bus
-        )
+        publisher: EventPublisher = CompositeEventPublisher([bus, *extra_sinks])
         orchestrator = MultiCameraOrchestrator(runner=runner, config=config, publisher=publisher)
 
         grpc_server: BehaviorDetectionGrpcServer | None = None
@@ -110,6 +121,7 @@ def main() -> int:
             config=config,
             event_bus=bus,
             orchestrator=orchestrator,
+            webhook_publisher=webhook_pub,
         )
 
         import uvicorn

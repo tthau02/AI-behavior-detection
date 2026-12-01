@@ -26,10 +26,13 @@ datasets/raw/*
 !datasets/raw/.gitkeep
 !datasets/raw/normal/
 !datasets/raw/fighting/
+!datasets/raw/shoplifting/
 datasets/raw/normal/*
 !datasets/raw/normal/.gitkeep
 datasets/raw/fighting/*
 !datasets/raw/fighting/.gitkeep
+datasets/raw/shoplifting/*
+!datasets/raw/shoplifting/.gitkeep
 datasets/manifests/*
 !datasets/manifests/.gitkeep
 

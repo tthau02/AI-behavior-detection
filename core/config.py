@@ -145,6 +145,16 @@ class RealtimeConfig:
     smoothing_window: int = 3
     smoothing_method: str = "prob_average"
     min_consecutive_detections: int = 2
+    fighting_pose_min_model_score: float = 0.0
+    shoplifting_confirmation_windows: int = 2
+    shoplifting_reach_timeout_sec: float = 3.0
+    shoplifting_evidence_timeout_sec: float = 2.0
+    shoplifting_reach_lookback_sec: float = 0.75
+    shoplifting_min_arm_extension_ratio: float = 0.10
+    shoplifting_min_tuck_sec: float = 0.18
+    shoplifting_pose_sample_interval_sec: float = 0.24
+    shoplifting_pose_backfill_sec: float = 1.6
+    shoplifting_pose_samples_per_cycle: int = 4
     event_cooldown_sec: float = 10.0
     alert_classes: list[str] = field(default_factory=lambda: ["fighting"])
     save_event_clips: bool = False
@@ -231,6 +241,10 @@ class ServiceConfig:
     queue_backend: str = "memory"
     queue_file_path: str = "outputs/events/event_queue.jsonl"
     webhook_url: str | None = None
+    webhook_secret: str | None = None
+    snapshot_dir: str = "outputs/events/snapshots"
+    save_event_snapshots: bool = True
+    cpu_threads: int = 0  # 0 = all logical processors for PyTorch CPU inference.
     api_title: str = "AI Behavior Detection Service (Phase 2)"
 
 
@@ -389,6 +403,20 @@ class AppConfig:
             raise ConfigError("realtime.smoothing_window must be >= 1.")
         if self.realtime.min_consecutive_detections < 1:
             raise ConfigError("realtime.min_consecutive_detections must be >= 1.")
+        if not (0.0 <= self.realtime.fighting_pose_min_model_score <= 1.0):
+            raise ConfigError("realtime.fighting_pose_min_model_score must be in [0, 1].")
+        if self.realtime.shoplifting_confirmation_windows < 2:
+            raise ConfigError("realtime.shoplifting_confirmation_windows must be >= 2.")
+        if self.realtime.shoplifting_reach_timeout_sec <= 0 or self.realtime.shoplifting_evidence_timeout_sec <= 0:
+            raise ConfigError("Shoplifting evidence timeouts must be > 0.")
+        if not (0.0 < self.realtime.shoplifting_min_tuck_sec < self.realtime.shoplifting_reach_lookback_sec):
+            raise ConfigError("Shoplifting tuck duration must be positive and shorter than the reach lookback.")
+        if not (0.0 < self.realtime.shoplifting_min_arm_extension_ratio <= 1.0):
+            raise ConfigError("realtime.shoplifting_min_arm_extension_ratio must be in (0, 1].")
+        if not (0 < self.realtime.shoplifting_pose_sample_interval_sec <= self.realtime.shoplifting_pose_backfill_sec):
+            raise ConfigError("Shoplifting pose sample interval must be positive and fit in the backfill window.")
+        if self.realtime.shoplifting_pose_samples_per_cycle < 1:
+            raise ConfigError("realtime.shoplifting_pose_samples_per_cycle must be >= 1.")
         if self.realtime.event_cooldown_sec < 0:
             raise ConfigError("realtime.event_cooldown_sec must be >= 0.")
 
@@ -419,6 +447,8 @@ class AppConfig:
             )
         if self.service.max_cameras < 1:
             raise ConfigError("service.max_cameras must be >= 1.")
+        if self.service.cpu_threads < 0:
+            raise ConfigError("service.cpu_threads must be 0 (auto) or a positive integer.")
         if self.service.queue_backend not in ("memory", "file_jsonl", "webhook"):
             raise ConfigError(f"Unsupported service.queue_backend '{self.service.queue_backend}'.")
 

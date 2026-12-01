@@ -1,0 +1,96 @@
+# Phase 2 service profile for CPU-only machines.
+# Start with one camera and no ROI tracking; benchmark before increasing camera count.
+_base_: cpu.yaml
+
+phase: phase_2
+
+dataset:
+  classes:
+    - normal
+    - fighting
+    - shoplifting
+
+model:
+  architecture: r3d_18
+  version: "2.0.0"
+  pretrained: true
+  dropout: 0.2
+
+calibration:
+  enabled: true
+  split: val
+  alert_class: fighting
+  max_fpr: 0.05
+  min_threshold: 0.10
+  max_threshold: 0.98
+  threshold_step: 0.01
+  num_bins: 10
+  optimize_metric: f1_with_max_fpr
+  output_dir: outputs/calibration
+
+detection:
+  enabled: true
+  detector_backend: yolo
+  yolo_model: checkpoints/yolo11n-pose.pt
+  person_conf_threshold: 0.30
+  person_iou_threshold: 0.45
+  device: cpu
+  tracker_high_thresh: 0.35
+  tracker_low_thresh: 0.10
+  tracker_match_iou: 0.30
+  tracker_max_age: 30
+  interaction_expand_ratio: 0.25
+  interaction_distance_ratio: 0.60
+  min_cluster_persons: 1
+  max_rois_per_window: 2
+  min_roi_size: 48
+
+realtime:
+  device: cpu
+  amp_enabled: false
+  confidence_threshold: 0.80
+  smoothing_window: 1
+  min_consecutive_detections: 2
+  fighting_pose_min_model_score: 0.50
+  shoplifting_confirmation_windows: 2
+  shoplifting_reach_timeout_sec: 3.0
+  shoplifting_evidence_timeout_sec: 4.0
+  shoplifting_reach_lookback_sec: 0.75
+  shoplifting_min_arm_extension_ratio: 0.10
+  shoplifting_min_tuck_sec: 0.18
+  shoplifting_pose_sample_interval_sec: 0.24
+  shoplifting_pose_backfill_sec: 1.6
+  shoplifting_pose_samples_per_cycle: 4
+  event_cooldown_sec: 6.0
+  alert_classes:
+    - fighting
+    - falling
+    - shoplifting
+
+acceleration:
+  backend: pytorch
+  onnx_path: checkpoints/exported/r3d18_behavior.onnx
+  tensorrt_engine_path: checkpoints/exported/r3d18_behavior.engine
+  fp16: false
+  nvdec_enabled: false
+  nvdec_hwaccel: cuda
+
+service:
+  host: 127.0.0.1
+  port: 8000
+  grpc_port: 50051
+  cors_origins:
+    - http://localhost:4200
+    - http://127.0.0.1:4200
+    - http://localhost:5173
+    - http://127.0.0.1:5173
+    - http://localhost:3000
+    - http://127.0.0.1:3000
+    - http://localhost:8080
+  max_cameras: 1
+  queue_backend: file_jsonl
+  queue_file_path: outputs/events/event_queue.jsonl
+  webhook_url: http://127.0.0.1:3001/api/cameras/ai/webhook
+  snapshot_dir: outputs/events/snapshots
+  save_event_snapshots: true
+  api_title: "AI Behavior Detection Service (Phase 2, CPU)"

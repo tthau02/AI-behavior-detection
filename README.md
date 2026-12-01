@@ -21,7 +21,8 @@ The system keeps video processing and model inference on the local machine. Pred
 
 - Windows 10/11, 64-bit
 - Python 3.11
-- NVIDIA GPU and a compatible driver for CUDA workloads; the default `rtx3070.yaml` targets an RTX 3070 with 8 GB VRAM
+- NVIDIA GPU and a compatible driver for CUDA workloads; `rtx3070.yaml` targets an RTX 3070 with 8 GB VRAM
+- CPU-only inference is supported with `configs/cpu.yaml` or `configs/phase2_cpu.yaml`
 - FFmpeg on `PATH` for broader video and stream compatibility
 
 CPU execution is available for supported workflows. A CUDA request fails explicitly if CUDA is unavailable.
@@ -39,6 +40,28 @@ python -m venv .venv
 ```
 
 The CUDA PyTorch requirements must be installed before the remaining packages. To use a different supported CUDA build, choose the matching PyTorch installation instructions and avoid replacing it with a CPU-only build.
+
+### CPU-only setup and Phase 2 service
+
+On a machine without an NVIDIA GPU, install the CPU wheels and use the CPU profile. Do not run `scripts/check_gpu.py --require-cuda` for this setup.
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install --upgrade pip
+.\.venv\Scripts\python.exe -m pip install -r requirements-pytorch-cpu.txt
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m pip install -r requirements-phase2-cpu.txt
+
+# Run the local Phase 2 service on CPU with the existing checkpoint
+.\.venv\Scripts\python.exe scripts/serve_api.py `
+  --config configs/phase2_cpu.yaml `
+  --weights checkpoints/best_model.pth `
+  --backend pytorch `
+  --device cpu `
+  --host 127.0.0.1
+```
+
+The CPU service profile starts with one camera, uses all logical processors for PyTorch inference, disables FP16 and NVDEC, and leaves ROI tracking off by default. CPU use may stay near 100% and other applications may feel slower. Enable ROI tracking only after its CPU performance and detection quality have been checked on representative footage.
 
 ## Dataset
 
@@ -93,6 +116,8 @@ Inference and resume load model weights from local checkpoints. A first training
 ## Configuration and documentation
 
 - `configs/base.yaml` — shared defaults
+- `configs/cpu.yaml` — CPU-only Phase 1 profile
+- `configs/phase2_cpu.yaml` — CPU-only Phase 2 service profile
 - `configs/rtx3070.yaml` — Windows and RTX 3070 training profile
 - `configs/phase2_rtx3070.yaml` — Phase 2 calibration, tracking ROI, NVDEC, acceleration, and service profile
 - `configs/smoke_test.yaml` — temporary synthetic-data checks

@@ -1,0 +1,27 @@
+# CPU-only profile for training and inference without an NVIDIA GPU.
+_base_: base.yaml
+
+training:
+  device: cpu
+  batch_size: 1
+  grad_accum_steps: 1
+  amp_enabled: false
+  num_workers: 0
+  pin_memory: false
+  persistent_workers: false
+
+evaluation:
+  batch_size: 1
+  num_workers: 0
+  amp_enabled: false
+
+inference:
+  device: cpu
+  batch_size: 1
+  amp_enabled: false
+
+realtime:
+  device: cpu
+  inference_interval_sec: 0.1
+  amp_enabled: false
+

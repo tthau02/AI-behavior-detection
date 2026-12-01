@@ -1,0 +1,61 @@
+# Multi-class (normal + fighting + shoplifting) CPU fine-tuning profile.
+_base_: phase2_cpu.yaml
+
+paths:
+  checkpoints_dir: checkpoints/multiclass_3cls
+  outputs_dir: outputs/multiclass_3cls
+
+dataset:
+  classes:
+    - normal
+    - fighting
+    - shoplifting
+  auto_discover_classes: false
+
+model:
+  architecture: r3d_18
+  version: "2.1.0"
+  pretrained: true
+  dropout: 0.25
+  freeze_backbone: true
+  unfreeze_layers:
+    - layer4
+    - fc
+
+training:
+  device: cpu
+  epochs: 5
+  batch_size: 4
+  grad_accum_steps: 2
+  learning_rate: 0.0004
+  weight_decay: 0.01
+  optimizer: adamw
+  loss: cross_entropy
+  use_class_weights: true
+  label_smoothing: 0.05
+  amp_enabled: false
+  warmup_epochs: 1
+  min_lr: 0.000005
+  early_stopping_patience: 4
+  best_metric: macro_f1
+  num_workers: 0
+  pin_memory: false
+  persistent_workers: false
+
+evaluation:
+  split: test
+  batch_size: 4
+  num_workers: 0
+  alert_class: shoplifting
+  output_dir: outputs/multiclass_3cls/evaluation
+  amp_enabled: false
+
+calibration:
+  enabled: true
+  split: val
+  alert_class: fighting
+  max_fpr: 0.05
+  min_threshold: 0.35
+  max_threshold: 0.90
+  threshold_step: 0.01
+  output_dir: outputs/multiclass_3cls/calibration

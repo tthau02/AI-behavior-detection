@@ -161,8 +161,103 @@ def test_fastapi_rest_websocket_and_multicamera_orchestrator(tmp_path: Path) -> 
         evts = client.get("/api/v1/events", params={"camera_id": "cam_entrance"}).json()
         assert evts["count"] == 1
 
+        # 6. Dynamic webhook config & ROI telemetry + snapshot endpoint
+        wh = client.post("/api/v1/webhook", json={"webhook_url": "http://127.0.0.1:3001/api/cameras/ai/webhook"})
+        assert wh.status_code == 200
+        assert wh.json()["configured"] is True
+
+        c_roi = client.post(
+            "/api/v1/cameras",
+            json={
+                "camera_id": "cam_hallway",
+                "source": str(vid2),
+                "roi_tracking_enabled": True,
+                "detector_backend": "motion_fallback",
+                "inference_interval_sec": 0.1,
+                "min_consecutive_detections": 1,
+                "pace_file_playback": False,
+                "loop_file": True,
+                "replace_if_exists": True,
+            },
+        )
+        assert c_roi.status_code == 201
+        time.sleep(0.4)
+        cam_status = client.get("/api/v1/cameras").json()["cameras"]
+        hall = next(c for c in cam_status if c["camera_id"] == "cam_hallway")
+        assert hall["roi_tracking_enabled"] is True
+        assert isinstance(hall["last_rois"], list)
+        assert isinstance(hall["last_probs"], dict)
+
+        bad_snap = client.get("/api/v1/events/nonexistent_evt/snapshot")
+        assert bad_snap.status_code == 404
+
+        # 7. Lightweight person_tracking mode
+        c_track = client.post(
+            "/api/v1/cameras",
+            json={
+                "camera_id": "cam_hallway",
+                "source": str(vid2),
+                "analysis_mode": "person_tracking",
+                "detector_backend": "motion_fallback",
+                "inference_interval_sec": 0.1,
+                "pace_file_playback": False,
+                "loop_file": True,
+                "replace_if_exists": True,
+            },
+        )
+        assert c_track.status_code == 201
+        time.sleep(0.35)
+        track_status = next(
+            c for c in client.get("/api/v1/cameras").json()["cameras"] if c["camera_id"] == "cam_hallway"
+        )
+        assert track_status["analysis_mode"] == "person_tracking"
+        assert track_status["last_label"] == "tracking"
+        assert isinstance(track_status["last_tracks"], list)
+        assert isinstance(track_status["persons_count"], int)
+
         d1 = client.delete("/api/v1/cameras/cam_entrance")
         assert d1.status_code == 200
+
+
+def test_delete_events_clears_bus_jsonl_and_snapshots(tmp_path: Path) -> None:
+    ckpt = _make_lightweight_checkpoint(tmp_path)
+    cfg = AppConfig()
+    snap_dir = tmp_path / "snapshots"
+    snap_dir.mkdir(parents=True, exist_ok=True)
+    snap_file = snap_dir / "evt_test_1.jpg"
+    snap_file.write_bytes(b"\xff\xd8\xff\xd9")
+    cfg.service.snapshot_dir = str(snap_dir)
+
+    queue_file = tmp_path / "event_queue.jsonl"
+    jsonl_pub = FileJSONLQueuePublisher(queue_file)
+    bus = InMemoryEventBus()
+    sample_event = {
+        "event_id": "evt_test_1",
+        "camera_id": "cam_1",
+        "label": "fighting",
+        "confidence": 0.92,
+    }
+    bus.publish(sample_event)
+    jsonl_pub.publish(sample_event)
+    assert queue_file.exists()
+
+    runner = PyTorchBehaviorRunner(ckpt, device="cpu", amp_enabled=False)
+    app = create_app(runner=runner, config=cfg, event_bus=bus, extra_publishers=[jsonl_pub])
+    with TestClient(app) as client:
+        before = client.get("/api/v1/events").json()
+        assert before["count"] == 1
+
+        cleared = client.delete("/api/v1/events")
+        assert cleared.status_code == 200
+        body = cleared.json()
+        assert body["cleared"] is True
+        assert body["deleted_events"] == 1
+        assert body["deleted_snapshots"] == 1
+
+        after = client.get("/api/v1/events").json()
+        assert after["count"] == 0
+        assert not snap_file.exists()
+        assert not queue_file.exists()
 
 
 def test_grpc_server_and_client_roundtrip(tmp_path: Path) -> None:

@@ -6,6 +6,7 @@ from collections import Counter, deque
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from typing import Any, Sequence
+import uuid
 
 import numpy as np
 
@@ -47,6 +48,28 @@ class AlertEvent:
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+def suppress_label_probability(
+    probs: np.ndarray | Sequence[float],
+    classes: Sequence[str],
+    suppressed_label: str = "fighting",
+    fallback_label: str = "normal",
+) -> np.ndarray:
+    """Zero out a class probability when domain prerequisites (e.g. >=2 persons) are unmet."""
+    arr = np.asarray(probs, dtype=np.float64).copy()
+    if suppressed_label not in classes:
+        return arr
+    idx = classes.index(suppressed_label)
+    if arr[idx] <= 0.0:
+        return arr
+    arr[idx] = 0.0
+    total = float(np.sum(arr))
+    if total > 0.0:
+        arr /= total
+    elif fallback_label in classes:
+        arr[classes.index(fallback_label)] = 1.0
+    return arr
 
 
 def apply_confidence_threshold(
@@ -182,6 +205,7 @@ class EventDetector:
         self._consecutive_counts: dict[str, int] = {}
         self._last_alert_time: dict[str, float] = {}
         self._event_seq = 0
+        self._run_id = uuid.uuid4().hex[:8]
 
     def reset(self) -> None:
         self._consecutive_counts.clear()
@@ -219,7 +243,7 @@ class EventDetector:
         self._last_alert_time[predicted_label] = float(timestamp_sec)
         self._event_seq += 1
         now_iso = datetime.now(timezone.utc).isoformat()
-        event_id = f"evt_{self._event_seq:05d}_{predicted_label}"
+        event_id = f"evt_{self._run_id}_{self._event_seq:05d}_{predicted_label}"
         return AlertEvent(
             event_id=event_id,
             timestamp_iso=now_iso,

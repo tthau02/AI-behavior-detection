@@ -83,6 +83,15 @@ def test_interaction_roi_clusterer_groups_interacting_persons() -> None:
     assert rois[0].clip_rgb.shape[0] == 8
     assert rois[1].num_persons == 1
 
+    # Depth-mismatched foreground person vs distant smaller person must NOT cluster together
+    fg_vs_bg = {
+        1: [429.0, 159.0, 801.0, 909.0],
+        2: [822.0, 301.0, 953.0, 766.0],
+    }
+    depth_clip = np.zeros((4, 1080, 1920, 3), dtype=np.uint8)
+    depth_rois = cropper.build_rois_from_envelopes(depth_clip, fg_vs_bg)
+    assert all(r.num_persons == 1 for r in depth_rois)
+
 
 def test_video_predictor_with_roi_tracking_end_to_end(tmp_path: Path) -> None:
     model = ModelFactory.create("r3d_18", num_classes=2, pretrained=False)

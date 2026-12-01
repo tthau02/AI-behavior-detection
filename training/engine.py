@@ -344,8 +344,9 @@ class TrainingEngine:
         self,
         resume_path: str | Path | None = None,
         smoke_test_batches: int | None = None,
+        init_weights_path: str | Path | None = None,
     ) -> TrainingSummary:
-        """Train model end-to-end with optional resume and CUDA OOM retry support."""
+        """Train model end-to-end with optional resume/weight-init and CUDA OOM retry support."""
         train_records = self.manifest.get_split_records("train")
         val_records = self.manifest.get_split_records("val")
         if not train_records:
@@ -371,6 +372,7 @@ class TrainingEngine:
                     candidate_batch_sizes.append(int(bs))
 
         active_resume = Path(resume_path) if resume_path is not None else None
+        init_weights = Path(init_weights_path) if init_weights_path is not None else None
         for attempt_idx, batch_size in enumerate(candidate_batch_sizes):
             try:
                 return self._fit_with_batch_size(
@@ -379,6 +381,7 @@ class TrainingEngine:
                     batch_size=batch_size,
                     resume_path=active_resume,
                     smoke_test_batches=effective_smoke_batches,
+                    init_weights_path=init_weights,
                 )
             except CUDAOutOfMemoryError as oom_exc:
                 if attempt_idx + 1 < len(candidate_batch_sizes):
@@ -406,6 +409,7 @@ class TrainingEngine:
         batch_size: int,
         resume_path: Path | None,
         smoke_test_batches: int,
+        init_weights_path: Path | None = None,
     ) -> TrainingSummary:
         seed_everything(self.config.training.seed, deterministic=self.config.training.deterministic)
         self._log_device_banner(batch_size)
@@ -425,8 +429,9 @@ class TrainingEngine:
             device_type=self.device.type,
         )
 
-        # When resuming from local checkpoint, never force pretrained weight download
+        # When resuming from or initializing from a local checkpoint, never force pretrained download
         resume_ckpt: dict[str, Any] | None = None
+        init_ckpt: dict[str, Any] | None = None
         if resume_path is not None:
             resume_ckpt = load_checkpoint(resume_path, map_location="cpu")
             saved_classes = resume_ckpt["class_mapping"]["classes"]
@@ -435,14 +440,25 @@ class TrainingEngine:
                     f"Checkpoint class mapping {saved_classes} does not match manifest classes "
                     f"{self.manifest.class_mapping.classes}."
                 )
+        elif init_weights_path is not None:
+            init_ckpt = load_checkpoint(init_weights_path, map_location="cpu")
+            saved_classes = init_ckpt["class_mapping"]["classes"]
+            if saved_classes != self.manifest.class_mapping.classes:
+                raise TrainingError(
+                    f"Init weights class mapping {saved_classes} does not match manifest classes "
+                    f"{self.manifest.class_mapping.classes}."
+                )
 
         model = ModelFactory.create_from_config(
             model_config=self.config.model,
             num_classes=self.manifest.class_mapping.num_classes,
-            force_no_pretrained=(resume_ckpt is not None),
+            force_no_pretrained=(resume_ckpt is not None or init_ckpt is not None),
         )
         if resume_ckpt is not None:
             model.load_state_dict(resume_ckpt["model_state_dict"], strict=True)
+        elif init_ckpt is not None:
+            model.load_state_dict(init_ckpt["model_state_dict"], strict=True)
+            logger.info("Initialized model weights from '%s' for fresh fine-tuning.", init_weights_path)
         model.to(self.device)
 
         param_stats = model.parameter_summary()
