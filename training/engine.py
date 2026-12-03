@@ -19,6 +19,7 @@ from core.config import AppConfig
 from core.device import (
     amp_autocast,
     collect_device_info,
+    configure_cpu_threads,
     create_grad_scaler,
     get_vram_stats,
     reset_peak_vram,
@@ -412,6 +413,8 @@ class TrainingEngine:
         init_weights_path: Path | None = None,
     ) -> TrainingSummary:
         seed_everything(self.config.training.seed, deterministic=self.config.training.deterministic)
+        if self.device.type == "cpu":
+            configure_cpu_threads(self.config.service.cpu_threads)
         self._log_device_banner(batch_size)
 
         train_loader = create_dataloader(

@@ -11,6 +11,8 @@ KINETICS400_STD: tuple[float, float, float] = (0.22803, 0.22145, 0.216989)
 CHECKPOINT_SCHEMA_VERSION: str = "1.0.0"
 DEFAULT_UNCERTAIN_LABEL: str = "uncertain"
 SHOPLIFTING_LABEL: str = "shoplifting"
+WARNING_ZONE_LABEL: str = "person_in_warning_zone"
+WARNING_ZONE_MODE: str = "warning_zone"
 
 PRIVACY_AND_SAFETY_NOTICE: str = (
     "Behavior detection outputs are advisory signals only and must be verified by a "

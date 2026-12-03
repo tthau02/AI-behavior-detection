@@ -1,7 +1,7 @@
 {
-  "exported_at": "2026-12-01T13:47:36.195103+00:00",
-  "source_checkpoint": "D:\\CodeDenChet\\AI-Behavior-Detection\\checkpoints\\multiclass_3cls_gpu\\best\\best_model_calibrated.pth",
-  "onnx_path": "D:\\CodeDenChet\\AI-Behavior-Detection\\checkpoints\\exported\\multiclass_3cls_int8.onnx",
+  "exported_at": "2026-12-03T05:01:25.948238+00:00",
+  "source_checkpoint": "D:\\phai linh tinh\\sasco-cam-ai\\AI-behavior-detection\\checkpoints\\best_model.pth",
+  "onnx_path": "D:\\phai linh tinh\\sasco-cam-ai\\AI-behavior-detection\\checkpoints\\exported\\multiclass_3cls_int8.onnx",
   "model_architecture": "r3d_18",
   "model_version": "2.1.0",
   "exporter_backend": "dynamo_opset_18",
@@ -13,8 +13,8 @@
     1,
     3,
     16,
-    128,
-    128
+    112,
+    112
   ],
   "class_mapping": {
     "classes": [
@@ -35,10 +35,10 @@
   },
   "preprocessing": {
     "num_frames": 16,
-    "image_size": 128,
-    "resize_short_side": 144,
+    "image_size": 112,
+    "resize_short_side": 128,
     "channels": 3,
-    "clip_duration_sec": 3.0,
+    "clip_duration_sec": 2.0,
     "pad_mode": "repeat_last",
     "mean": [
       0.43216,
@@ -55,22 +55,22 @@
     "color_space": "RGB"
   },
   "calibration": {
-    "calibrated_at": "2026-12-01T13:46:44.929163+00:00",
+    "calibrated_at": "2026-12-03T04:58:01.903189+00:00",
     "calibrated_on_split": "val",
-    "temperature": 1.669931,
-    "alert_class": "shoplifting",
-    "recommended_confidence_threshold": 0.56,
-    "max_fpr_target": 0.1,
-    "nll_before": 0.720209,
-    "nll_after": 0.633783,
-    "ece_before": 0.10665,
-    "ece_after": 0.067242,
-    "brier_before": 0.35597,
-    "brier_after": 0.346815,
+    "temperature": 1.038968,
+    "alert_class": "fighting",
+    "recommended_confidence_threshold": 0.48,
+    "max_fpr_target": 0.05,
+    "nll_before": 0.297673,
+    "nll_after": 0.297414,
+    "ece_before": 0.020867,
+    "ece_after": 0.019755,
+    "brier_before": 0.171928,
+    "brier_after": 0.171773,
     "fit_stats": {
-      "temperature": 1.669931,
-      "nll_before": 0.720209,
-      "nll_after": 0.633783
+      "temperature": 1.038968,
+      "nll_before": 0.297673,
+      "nll_after": 0.297414
     }
   },
   "parity_passed": true,
@@ -81,8 +81,8 @@
         1,
         3
       ],
-      "max_abs_diff": 1.1920928955078125e-07,
-      "mean_abs_diff": 1.1920928955078125e-07,
+      "max_abs_diff": 5.960464477539062e-07,
+      "mean_abs_diff": 2.384185791015625e-07,
       "atol": 0.001,
       "rtol": 0.001,
       "passed": true
@@ -93,31 +93,31 @@
         2,
         3
       ],
-      "max_abs_diff": 9.5367431640625e-07,
-      "mean_abs_diff": 4.76837158203125e-07,
+      "max_abs_diff": 3.5762786865234375e-07,
+      "mean_abs_diff": 2.1855036891338386e-07,
       "atol": 0.001,
       "rtol": 0.001,
       "passed": true
     }
   },
-  "torch_version": "2.14.1+cu126",
+  "torch_version": "2.15.0+cpu",
   "onnx_version": "1.23.2",
-  "onnxruntime_version": "1.24.4",
+  "onnxruntime_version": "1.32.0",
   "quantization": {
-    "quantized_at": "2026-12-01T13:47:53.705313+00:00",
+    "quantized_at": "2026-12-03T05:01:43.546116+00:00",
     "mode": "static_qdq",
-    "source_onnx": "D:\\CodeDenChet\\AI-Behavior-Detection\\checkpoints\\exported\\multiclass_3cls_int8_fp32.onnx",
+    "source_onnx": "D:\\phai linh tinh\\sasco-cam-ai\\AI-behavior-detection\\checkpoints\\exported\\multiclass_3cls_int8_fp32.onnx",
     "source_size_mb": 126.62,
     "quantized_size_mb": 31.78,
     "compression_ratio": 3.98,
-    "calibration_samples_used": 24,
+    "calibration_samples_used": 16,
     "used_real_videos": true,
-    "fp32_cpu_mean_ms": 250.3,
-    "int8_cpu_mean_ms": 142.35,
-    "cpu_speedup": 1.76,
+    "fp32_cpu_mean_ms": 263.69,
+    "int8_cpu_mean_ms": 192.27,
+    "cpu_speedup": 1.37,
     "argmax_agreement": 1.0,
-    "mean_cosine_similarity": 0.997818,
-    "max_abs_diff": 0.269193,
-    "mean_abs_diff": 0.109502
+    "mean_cosine_similarity": 0.999562,
+    "max_abs_diff": 0.417899,
+    "mean_abs_diff": 0.140938
   }
 }

@@ -246,6 +246,8 @@ class EventDetector:
         probabilities: dict[str, float],
         timestamp_sec: float,
         source: str,
+        *,
+        fast_confirm: bool = False,
     ) -> AlertEvent | None:
         # Reset streaks for all other alert classes
         for cls_name in list(self._consecutive_counts.keys()):
@@ -258,7 +260,7 @@ class EventDetector:
         streak = self._consecutive_counts.get(predicted_label, 0) + 1
         self._consecutive_counts[predicted_label] = streak
 
-        if streak < self.min_consecutive_detections:
+        if not fast_confirm and streak < self.min_consecutive_detections:
             return None
 
         last_ts = self._last_alert_time.get(predicted_label)

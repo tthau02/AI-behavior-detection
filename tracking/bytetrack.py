@@ -125,6 +125,7 @@ class _KalmanTrack:
 
     def __init__(self, track_id: int, det: Detection) -> None:
         self.track_id = track_id
+        self.last_detection = det
         self.confidence = float(det.confidence)
         self.hits = 1
         self.age = 1
@@ -174,6 +175,7 @@ class _KalmanTrack:
         self.x[2] = max(0.05, self.x[2])
         self.P = (np.eye(8) - K @ self.H) @ self.P
 
+        self.last_detection = det
         self.confidence = float(det.confidence)
         self.hits += 1
         self.time_since_update = 0
@@ -258,6 +260,10 @@ class ByteTracker:
         self._next_id = 1
         self._active_tracks.clear()
         self._lost_tracks.clear()
+
+    def observed_detections(self) -> dict[int, Detection]:
+        """Return the current measurements, before Kalman smoothing, for visible tracks."""
+        return {track.track_id: track.last_detection for track in self._active_tracks}
 
     def update(self, detections: Sequence[Detection]) -> list[TrackedPerson]:
         """Advance tracker by one frame and return currently active TrackedPerson objects."""

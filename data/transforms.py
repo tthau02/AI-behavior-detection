@@ -43,6 +43,8 @@ class VideoPreprocessor:
         self,
         clip: np.ndarray | Sequence[np.ndarray],
         rng: np.random.Generator | None = None,
+        *,
+        preserve_full_frame: bool = False,
     ) -> torch.Tensor:
         frames = np.asarray(clip, dtype=np.uint8) if not isinstance(clip, np.ndarray) else clip
         if frames.ndim != 4 or frames.shape[-1] != 3:
@@ -52,6 +54,8 @@ class VideoPreprocessor:
 
         if self.is_train and self.augmentation.enabled:
             processed = self._apply_train_transforms(frames, rng=rng)
+        elif preserve_full_frame:
+            processed = self._fit_full_frame(frames)
         else:
             processed = self._apply_eval_transforms(frames)
 
@@ -60,6 +64,24 @@ class VideoPreprocessor:
         tensor.div_(255.0)
         tensor = (tensor - self.mean) / self.std
         return tensor
+
+    def _fit_full_frame(self, frames: np.ndarray) -> np.ndarray:
+        _, height, width, _ = frames.shape
+        size = self.preprocessing.image_size
+        scale = size / max(height, width)
+        resized_height = max(1, round(height * scale))
+        resized_width = max(1, round(width * scale))
+        top = (size - resized_height) // 2
+        left = (size - resized_width) // 2
+        padding = np.rint(np.asarray(self.preprocessing.mean) * 255).astype(np.uint8)
+        result = np.empty((len(frames), size, size, 3), dtype=np.uint8)
+        result[:] = padding
+        interpolation = cv2.INTER_AREA if scale < 1 else cv2.INTER_LINEAR
+        for index, frame in enumerate(frames):
+            result[index, top : top + resized_height, left : left + resized_width] = cv2.resize(
+                frame, (resized_width, resized_height), interpolation=interpolation,
+            )
+        return result
 
     def _resize_short_side(self, frames: np.ndarray, short_side: int) -> np.ndarray:
         _, h, w, _ = frames.shape
@@ -102,23 +124,63 @@ class VideoPreprocessor:
         _, h, w, _ = resized.shape
         size = self.preprocessing.image_size
 
-        # 1. Clip-consistent random scale crop
-        scale = float(
-            gen.uniform(
-                self.augmentation.random_crop_scale_min,
-                self.augmentation.random_crop_scale_max,
+        # 1. Clip-consistent multi-scale framing: random zoom-out padding OR random scale crop
+        if float(gen.random()) < self.augmentation.random_zoom_out_prob:
+            base_side = min(h, w)
+            crop_scale = float(gen.uniform(max(0.8, self.augmentation.random_crop_scale_min), 1.0))
+            crop_side = max(16, min(h, w, int(round(base_side * crop_scale))))
+            y0 = int(gen.integers(0, max(1, h - crop_side + 1)))
+            x0 = int(gen.integers(0, max(1, w - crop_side + 1)))
+            cropped = resized[:, y0 : y0 + crop_side, x0 : x0 + crop_side, :]
+
+            z_scale = float(
+                gen.uniform(
+                    self.augmentation.random_zoom_out_scale_min,
+                    self.augmentation.random_zoom_out_scale_max,
+                )
             )
-        )
-        base_side = min(h, w)
-        crop_side = max(16, int(round(base_side * scale)))
-        crop_side = min(crop_side, h, w)
-        y0 = int(gen.integers(0, max(1, h - crop_side + 1)))
-        x0 = int(gen.integers(0, max(1, w - crop_side + 1)))
-        cropped = resized[:, y0 : y0 + crop_side, x0 : x0 + crop_side, :]
-        out = np.stack(
-            [cv2.resize(f, (size, size), interpolation=cv2.INTER_LINEAR) for f in cropped],
-            axis=0,
-        )
+            inner_side = max(16, min(size - 2, int(round(size * z_scale)))) if z_scale < 0.98 else size
+            if inner_side < size:
+                top = int(gen.integers(0, size - inner_side + 1))
+                left = int(gen.integers(0, size - inner_side + 1))
+                bottom = size - inner_side - top
+                right = size - inner_side - left
+                out = np.stack(
+                    [
+                        cv2.copyMakeBorder(
+                            cv2.resize(f, (inner_side, inner_side), interpolation=cv2.INTER_AREA),
+                            top,
+                            bottom,
+                            left,
+                            right,
+                            borderType=cv2.BORDER_REPLICATE,
+                        )
+                        for f in cropped
+                    ],
+                    axis=0,
+                )
+            else:
+                out = np.stack(
+                    [cv2.resize(f, (size, size), interpolation=cv2.INTER_LINEAR) for f in cropped],
+                    axis=0,
+                )
+        else:
+            scale = float(
+                gen.uniform(
+                    self.augmentation.random_crop_scale_min,
+                    self.augmentation.random_crop_scale_max,
+                )
+            )
+            base_side = min(h, w)
+            crop_side = max(16, int(round(base_side * scale)))
+            crop_side = min(crop_side, h, w)
+            y0 = int(gen.integers(0, max(1, h - crop_side + 1)))
+            x0 = int(gen.integers(0, max(1, w - crop_side + 1)))
+            cropped = resized[:, y0 : y0 + crop_side, x0 : x0 + crop_side, :]
+            out = np.stack(
+                [cv2.resize(f, (size, size), interpolation=cv2.INTER_LINEAR) for f in cropped],
+                axis=0,
+            )
 
         # 2. Clip-consistent horizontal flip
         if float(gen.random()) < self.augmentation.random_horizontal_flip_prob:

@@ -7,7 +7,9 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import asdict, dataclass
-from typing import Any
+from pathlib import Path
+import threading
+from typing import Any, Sequence
 
 import cv2
 import numpy as np
@@ -67,6 +69,42 @@ class BasePersonDetector(ABC):
         """Reset any stateful temporal background model (if applicable)."""
 
 
+class BasePersonVerifier(ABC):
+    """Secondary multi-class verifier confirming a candidate box is a real person, not an object."""
+
+    @abstractmethod
+    def verify_person(
+        self,
+        frame_rgb: np.ndarray,
+        bbox_norm: tuple[float, float, float, float],
+        *,
+        min_person_conf: float | None = None,
+    ) -> bool:
+        """Return True when the candidate box is confirmed as a real person."""
+
+
+def is_plausible_pose_person(
+    y1: float,
+    frame_h: int,
+    conf: float,
+    keypoints: Sequence[Sequence[float]] | None,
+    *,
+    min_unverified_conf: float = 0.48,
+    min_head_conf: float = 0.55,
+    min_valid_kpts: int = 6,
+) -> bool:
+    """Reject low-confidence 1-class pose hallucinations (e.g. chairs with jackets) lacking human head/body cues."""
+    if keypoints is None or len(keypoints) < 17:
+        return True
+    if float(conf) >= float(min_unverified_conf):
+        return True
+    if frame_h > 0 and (float(y1) / float(frame_h)) <= 0.03:
+        return True
+    head_max = max(float(pt[2]) for pt in keypoints[:5] if len(pt) >= 3)
+    valid_kpts = sum(1 for pt in keypoints if len(pt) >= 3 and float(pt[2]) >= 0.50)
+    return head_max >= float(min_head_conf) and valid_kpts >= int(min_valid_kpts)
+
+
 class YOLOPersonDetector(BasePersonDetector):
     """Ultralytics YOLO person detector filtering strictly for COCO class 0 (person)."""
 
@@ -76,6 +114,8 @@ class YOLOPersonDetector(BasePersonDetector):
         conf_threshold: float = 0.35,
         iou_threshold: float = 0.45,
         device: str = "cuda",
+        pose_filter_enabled: bool = True,
+        pose_min_unverified_conf: float = 0.48,
     ) -> None:
         try:
             from ultralytics import YOLO
@@ -90,6 +130,8 @@ class YOLOPersonDetector(BasePersonDetector):
         self.conf_threshold = float(conf_threshold)
         self.iou_threshold = float(iou_threshold)
         self.model_path = str(model_path)
+        self.pose_filter_enabled = bool(pose_filter_enabled)
+        self.pose_min_unverified_conf = float(pose_min_unverified_conf)
 
         try:
             self.model = YOLO(self.model_path)
@@ -131,6 +173,7 @@ class YOLOPersonDetector(BasePersonDetector):
             if getattr(k_obj, "data", None) is not None and len(k_obj.data) == len(xyxy):
                 kpts_data = k_obj.data.detach().cpu().numpy()
 
+        frame_h = int(frame_rgb.shape[0])
         for idx, (box, conf) in enumerate(zip(xyxy, confs)):
             kpts: tuple[tuple[float, float, float], ...] | None = None
             if kpts_data is not None:
@@ -138,6 +181,14 @@ class YOLOPersonDetector(BasePersonDetector):
                     (float(pt[0]), float(pt[1]), float(pt[2]) if len(pt) > 2 else 1.0)
                     for pt in kpts_data[idx]
                 )
+            if self.pose_filter_enabled and not is_plausible_pose_person(
+                float(box[1]),
+                frame_h,
+                float(conf),
+                kpts,
+                min_unverified_conf=self.pose_min_unverified_conf,
+            ):
+                continue
             detections.append(
                 Detection(
                     x1=float(box[0]),
@@ -216,6 +267,114 @@ class MotionPersonDetector(BasePersonDetector):
         return detections
 
 
+class YOLOPersonVerifier(BasePersonVerifier):
+    """Multi-class COCO detector confirming candidate warning-zone crops are people, not chairs/objects."""
+
+    def __init__(
+        self,
+        model_path: str,
+        device: str = "cpu",
+        min_person_conf: float = 0.25,
+        imgsz: int = 320,
+    ) -> None:
+        try:
+            from ultralytics import YOLO
+        except ImportError as exc:
+            raise TrackingError(
+                "YOLOPersonVerifier requires 'ultralytics'."
+            ) from exc
+
+        resolved = resolve_device(device)
+        self.device_str = str(resolved)
+        self.model_path = str(model_path)
+        self.min_person_conf = float(min_person_conf)
+        self.imgsz = max(160, int(imgsz))
+        self._lock = threading.Lock()
+        try:
+            self.model = YOLO(self.model_path)
+        except Exception as exc:
+            raise TrackingError(f"Failed loading YOLO verifier '{self.model_path}': {exc}") from exc
+        logger.info(
+            "Initialized YOLOPersonVerifier('%s') on %s (min_person_conf=%.2f, imgsz=%d).",
+            self.model_path,
+            self.device_str,
+            self.min_person_conf,
+            self.imgsz,
+        )
+
+    def verify_person(
+        self,
+        frame_rgb: np.ndarray,
+        bbox_norm: tuple[float, float, float, float],
+        *,
+        min_person_conf: float | None = None,
+    ) -> bool:
+        frame_h, frame_w = frame_rgb.shape[:2]
+        if frame_h < 8 or frame_w < 8:
+            return True
+        tx1 = max(0.0, min(float(frame_w), float(bbox_norm[0]) * frame_w))
+        ty1 = max(0.0, min(float(frame_h), float(bbox_norm[1]) * frame_h))
+        tx2 = max(0.0, min(float(frame_w), float(bbox_norm[2]) * frame_w))
+        ty2 = max(0.0, min(float(frame_h), float(bbox_norm[3]) * frame_h))
+        bw = tx2 - tx1
+        bh = ty2 - ty1
+        if bw < 2.0 or bh < 2.0:
+            return False
+
+        cx1 = max(0, int(round(tx1 - 0.8 * bw)))
+        cy1 = max(0, int(round(ty1 - 0.6 * bh)))
+        cx2 = min(frame_w, int(round(tx2 + 0.8 * bw)))
+        cy2 = min(frame_h, int(round(ty2 + 0.6 * bh)))
+        if (cx2 - cx1) < 8 or (cy2 - cy1) < 8:
+            return False
+
+        crop_bgr = cv2.cvtColor(frame_rgb[cy1:cy2, cx1:cx2], cv2.COLOR_RGB2BGR)
+        with self._lock:
+            results = self.model.predict(
+                source=crop_bgr,
+                conf=0.15,
+                iou=0.50,
+                imgsz=self.imgsz,
+                device=self.device_str,
+                verbose=False,
+            )
+        if not results or results[0].boxes is None or len(results[0].boxes) == 0:
+            return False
+
+        boxes = results[0].boxes
+        xyxy = boxes.xyxy.detach().cpu().numpy()
+        confs = boxes.conf.detach().cpu().numpy()
+        cls_ids = boxes.cls.detach().cpu().numpy()
+
+        rx1, ry1, rx2, ry2 = tx1 - cx1, ty1 - cy1, tx2 - cx1, ty2 - cy1
+        cand_area = max(1.0, (rx2 - rx1) * (ry2 - ry1))
+        cand_cx, cand_cy = 0.5 * (rx1 + rx2), 0.5 * (ry1 + ry2)
+        best_person = 0.0
+        best_other = 0.0
+
+        for bx, conf_val, cls_val in zip(xyxy, confs, cls_ids):
+            bx1, by1, bx2, by2 = float(bx[0]), float(bx[1]), float(bx[2]), float(bx[3])
+            ix1 = max(rx1, bx1)
+            iy1 = max(ry1, by1)
+            ix2 = min(rx2, bx2)
+            iy2 = min(ry2, by2)
+            inter = max(0.0, ix2 - ix1) * max(0.0, iy2 - iy1)
+            if inter <= 0.0:
+                continue
+            box_area = max(1.0, (bx2 - bx1) * (by2 - by1))
+            iou = inter / max(1.0, cand_area + box_area - inter)
+            c_float = float(conf_val)
+            if int(cls_val) == 0:
+                center_inside = (bx1 <= cand_cx <= bx2) and (by1 <= cand_cy <= by2)
+                if iou >= 0.20 or (center_inside and (inter / cand_area) >= 0.35):
+                    best_person = max(best_person, c_float)
+            elif iou >= 0.35:
+                best_other = max(best_other, c_float)
+
+        threshold = self.min_person_conf if min_person_conf is None else float(min_person_conf)
+        return best_person >= threshold and best_other <= best_person
+
+
 def build_person_detector(config: DetectionTrackingConfig) -> BasePersonDetector:
     """Create configured person detector backend."""
     if config.detector_backend == "yolo":
@@ -224,7 +383,38 @@ def build_person_detector(config: DetectionTrackingConfig) -> BasePersonDetector
             conf_threshold=config.person_conf_threshold,
             iou_threshold=config.person_iou_threshold,
             device=config.device,
+            pose_filter_enabled=config.pose_filter_enabled,
+            pose_min_unverified_conf=config.pose_min_unverified_conf,
         )
     if config.detector_backend == "motion_fallback":
         return MotionPersonDetector(conf_threshold=min(0.25, config.person_conf_threshold))
     raise TrackingError(f"Unsupported detector_backend: '{config.detector_backend}'.")
+
+
+def build_person_verifier(
+    model_path: str | None,
+    *,
+    device: str = "cpu",
+    min_person_conf: float = 0.25,
+) -> BasePersonVerifier | None:
+    """Build optional multi-class COCO person verifier if local weights exist."""
+    if not model_path or not str(model_path).strip():
+        return None
+    raw_path = Path(str(model_path).strip())
+    candidate = raw_path
+    if not candidate.is_file() and not candidate.is_absolute():
+        project_root = Path(__file__).resolve().parent.parent
+        alt = project_root / raw_path
+        if alt.is_file():
+            candidate = alt
+    if not candidate.is_file():
+        logger.warning(
+            "Warning-zone verifier weights '%s' not found locally; skipping multi-class person verifier.",
+            model_path,
+        )
+        return None
+    return YOLOPersonVerifier(
+        model_path=str(candidate),
+        device=device,
+        min_person_conf=min_person_conf,
+    )

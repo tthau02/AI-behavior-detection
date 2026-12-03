@@ -17,6 +17,7 @@ import numpy as np
 from core.exceptions import StreamConnectionError
 from core.logging import get_logger
 from data.video_io import pad_frame_indices
+from inference.sasco_mjpeg_capture import SascoMjpegCapture, validate_feed_source
 from utils.privacy import redact_stream_url
 
 logger = get_logger(__name__)
@@ -69,15 +70,19 @@ class ThreadedStreamReader:
         nvdec_hwaccel: str = "cuda",
         pace_file_playback: bool = True,
         loop_file: bool = False,
+        source_access_token: str | None = None,
     ) -> None:
         self.raw_source: str | int = self._normalize_source(source)
+        if source_access_token is not None:
+            validate_feed_source(self.raw_source)
+        self._source_access_token = source_access_token
         self.safe_source_label: str = redact_stream_url(self.raw_source)
         self.is_live_stream: bool = self._detect_live_stream(self.raw_source)
         self.max_buffer_frames = max(16, int(max_buffer_frames))
         self.reconnect_delay_sec = max(0.2, float(reconnect_delay_sec))
         self.max_reconnect_delay_sec = max(self.reconnect_delay_sec, float(max_reconnect_delay_sec))
         self.use_ffmpeg_backend = bool(use_ffmpeg_backend)
-        self.nvdec_enabled = bool(nvdec_enabled)
+        self.nvdec_enabled = bool(nvdec_enabled) and source_access_token is None
         self.nvdec_hwaccel = str(nvdec_hwaccel)
         self.pace_file_playback = bool(pace_file_playback)
         self.loop_file = bool(loop_file)
@@ -89,7 +94,7 @@ class ThreadedStreamReader:
         self._eof_event = threading.Event()
         self._connected_event = threading.Event()
         self._thread: threading.Thread | None = None
-        self._cap: cv2.VideoCapture | None = None
+        self._cap: cv2.VideoCapture | SascoMjpegCapture | None = None
         self._ffmpeg_proc: subprocess.Popen[bytes] | None = None
 
         self._frame_counter = 0
@@ -114,7 +119,9 @@ class ThreadedStreamReader:
         lower = str(source).lower()
         return lower.startswith(("rtsp://", "rtsps://", "http://", "https://", "udp://", "rtp://"))
 
-    def _open_capture(self) -> cv2.VideoCapture:
+    def _open_capture(self) -> cv2.VideoCapture | SascoMjpegCapture:
+        if self._source_access_token is not None:
+            return SascoMjpegCapture(str(self.raw_source), self._source_access_token)
         if isinstance(self.raw_source, str) and not self.is_live_stream:
             if not Path(self.raw_source).exists():
                 raise StreamConnectionError(f"Video source file not found: '{self.safe_source_label}'")
@@ -344,7 +351,10 @@ class ThreadedStreamReader:
                 continue
 
             self._cap = cap
-            self._active_decoder = "opencv_ffmpeg" if self.use_ffmpeg_backend else "opencv"
+            if isinstance(cap, SascoMjpegCapture):
+                self._active_decoder = "mjpeg"
+            else:
+                self._active_decoder = "opencv_ffmpeg" if self.use_ffmpeg_backend else "opencv"
             backoff = self.reconnect_delay_sec
             fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
             self._native_fps = fps if (np.isfinite(fps) and 0.0 < fps <= 240.0) else 25.0
@@ -365,7 +375,7 @@ class ThreadedStreamReader:
                     ok, frame = cap.read()
                     if not ok or frame is None or frame.size == 0:
                         if not self.is_live_stream:
-                            if self.loop_file:
+                            if self.loop_file and isinstance(cap, cv2.VideoCapture):
                                 cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
                                 continue
                             self._eof_event.set()

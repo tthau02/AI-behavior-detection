@@ -1,0 +1,72 @@
+# Multi-class (normal | fighting | shoplifting) CPU fine-tuning profile
+# Improves wide/mid-frame fighting sensitivity using multi-scale zoom-out augmentation,
+# unfreezing layer3+layer4+fc, cosine warmup fine-tuning, and calibrated fighting threshold.
+
+_base_: multiclass_3cls_cpu.yaml
+
+paths:
+  checkpoints_dir: checkpoints/multiclass_3cls_retrain
+  outputs_dir: outputs/multiclass_3cls_retrain
+  logs_dir: outputs/multiclass_3cls_retrain/logs
+  tensorboard_dir: outputs/multiclass_3cls_retrain/tensorboard
+
+augmentation:
+  enabled: true
+  random_horizontal_flip_prob: 0.5
+  random_crop_scale_min: 0.70
+  random_crop_scale_max: 1.0
+  random_zoom_out_prob: 0.20
+  random_zoom_out_scale_min: 0.60
+  random_zoom_out_scale_max: 0.88
+  color_jitter_enabled: true
+  brightness: 0.18
+  contrast: 0.18
+  saturation: 0.15
+  temporal_jitter: true
+
+model:
+  architecture: r3d_18
+  version: "2.1.0"
+  pretrained: true
+  dropout: 0.25
+  freeze_backbone: true
+  unfreeze_layers:
+    - layer3
+    - layer4
+    - fc
+
+training:
+  device: cpu
+  epochs: 4
+  batch_size: 4
+  grad_accum_steps: 2
+  learning_rate: 0.00007
+  weight_decay: 0.02
+  optimizer: adamw
+  loss: cross_entropy
+  use_class_weights: true
+  label_smoothing: 0.05
+  amp_enabled: false
+  scheduler: cosine
+  warmup_epochs: 1
+  min_lr: 0.000005
+  early_stopping_patience: 4
+  best_metric: macro_f1
+  num_workers: 0
+  pin_memory: false
+  persistent_workers: false
+
+evaluation:
+  split: test
+  batch_size: 4
+  num_workers: 0
+  alert_class: fighting
+  output_dir: outputs/multiclass_3cls_retrain/evaluation
+  amp_enabled: false
+
+calibration:
+  enabled: true
+  split: val
+  alert_class: fighting
+  max_fpr: 0.05
+  output_dir: outputs/multiclass_3cls_retrain/calibration

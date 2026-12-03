@@ -63,6 +63,9 @@ class AugmentationConfig:
     random_horizontal_flip_prob: float = 0.5
     random_crop_scale_min: float = 0.8
     random_crop_scale_max: float = 1.0
+    random_zoom_out_prob: float = 0.0
+    random_zoom_out_scale_min: float = 0.45
+    random_zoom_out_scale_max: float = 0.85
     color_jitter_enabled: bool = True
     brightness: float = 0.15
     contrast: float = 0.15
@@ -147,6 +150,7 @@ class RealtimeConfig:
     ema_alpha: float = 0.60
     min_consecutive_detections: int = 2
     fighting_pose_min_model_score: float = 0.0
+    fighting_uncorroborated_min_model_score: float = 0.0
     shoplifting_confirmation_windows: int = 2
     shoplifting_reach_timeout_sec: float = 3.0
     shoplifting_evidence_timeout_sec: float = 2.0
@@ -156,6 +160,16 @@ class RealtimeConfig:
     shoplifting_pose_sample_interval_sec: float = 0.24
     shoplifting_pose_backfill_sec: float = 1.6
     shoplifting_pose_samples_per_cycle: int = 4
+    warning_zone_presence_sec: float = 0.0
+    warning_zone_interval_sec: float = 0.1
+    warning_zone_backfill_sec: float = 0.30
+    warning_zone_samples_per_cycle: int = 2
+    warning_zone_rearm_sec: float = 1.2
+    warning_zone_occlusion_grace_sec: float = 15.0
+    warning_zone_min_conf: float = 0.0
+    warning_zone_verifier_model: str | None = None
+    warning_zone_verifier_min_conf: float = 0.25
+    warning_zone_snapshot_zoom: float = 1.3
     event_cooldown_sec: float = 10.0
     alert_classes: list[str] = field(default_factory=lambda: ["fighting"])
     save_event_clips: bool = False
@@ -212,6 +226,8 @@ class DetectionTrackingConfig:
     yolo_model: str = "yolo11n.pt"
     person_conf_threshold: float = 0.35
     person_iou_threshold: float = 0.45
+    pose_filter_enabled: bool = True
+    pose_min_unverified_conf: float = 0.48
     device: str = "cuda"
     detect_stride: int = 1
     tracker_high_thresh: float = 0.50
@@ -373,6 +389,12 @@ class AppConfig:
             raise ConfigError(
                 "augmentation crop scale bounds must satisfy 0.1 <= min <= max <= 1.0."
             )
+        if not (0.0 <= self.augmentation.random_zoom_out_prob <= 1.0):
+            raise ConfigError("augmentation.random_zoom_out_prob must be in [0, 1].")
+        if not (0.2 <= self.augmentation.random_zoom_out_scale_min <= self.augmentation.random_zoom_out_scale_max <= 1.0):
+            raise ConfigError(
+                "augmentation zoom-out scale bounds must satisfy 0.2 <= min <= max <= 1.0."
+            )
 
         # Training
         if self.training.epochs < 1:
@@ -419,6 +441,8 @@ class AppConfig:
             raise ConfigError("realtime.min_consecutive_detections must be >= 1.")
         if not (0.0 <= self.realtime.fighting_pose_min_model_score <= 1.0):
             raise ConfigError("realtime.fighting_pose_min_model_score must be in [0, 1].")
+        if not (0.0 <= self.realtime.fighting_uncorroborated_min_model_score <= 1.0):
+            raise ConfigError("realtime.fighting_uncorroborated_min_model_score must be in [0, 1].")
         if self.realtime.shoplifting_confirmation_windows < 2:
             raise ConfigError("realtime.shoplifting_confirmation_windows must be >= 2.")
         if self.realtime.shoplifting_reach_timeout_sec <= 0 or self.realtime.shoplifting_evidence_timeout_sec <= 0:
@@ -431,6 +455,22 @@ class AppConfig:
             raise ConfigError("Shoplifting pose sample interval must be positive and fit in the backfill window.")
         if self.realtime.shoplifting_pose_samples_per_cycle < 1:
             raise ConfigError("realtime.shoplifting_pose_samples_per_cycle must be >= 1.")
+        if not (0 <= self.realtime.warning_zone_presence_sec <= self.realtime.warning_zone_rearm_sec):
+            raise ConfigError("Warning zone presence time must be nonnegative and at most the rearm time.")
+        if self.realtime.warning_zone_rearm_sec <= 0:
+            raise ConfigError("Warning zone rearm time must be positive.")
+        if self.realtime.warning_zone_occlusion_grace_sec < 0:
+            raise ConfigError("Warning zone occlusion grace time must be nonnegative.")
+        if not (0.0 <= self.realtime.warning_zone_min_conf <= 1.0):
+            raise ConfigError("realtime.warning_zone_min_conf must be in [0, 1].")
+        if not (0.0 <= self.realtime.warning_zone_verifier_min_conf <= 1.0):
+            raise ConfigError("realtime.warning_zone_verifier_min_conf must be in [0, 1].")
+        if self.realtime.warning_zone_interval_sec <= 0:
+            raise ConfigError("Warning zone tracking interval must be positive.")
+        if not (self.realtime.warning_zone_backfill_sec > 0 and self.realtime.warning_zone_samples_per_cycle >= 1):
+            raise ConfigError("Warning zone backfill time and sample count must be positive.")
+        if self.realtime.warning_zone_snapshot_zoom < 1.0:
+            raise ConfigError("realtime.warning_zone_snapshot_zoom must be >= 1.0.")
         if self.realtime.event_cooldown_sec < 0:
             raise ConfigError("realtime.event_cooldown_sec must be >= 0.")
 
@@ -451,6 +491,8 @@ class AppConfig:
             )
         if not (0.0 < self.detection.person_conf_threshold <= 1.0):
             raise ConfigError("detection.person_conf_threshold must be in (0, 1].")
+        if not (0.0 <= self.detection.pose_min_unverified_conf <= 1.0):
+            raise ConfigError("detection.pose_min_unverified_conf must be in [0, 1].")
         if self.detection.max_rois_per_window < 1:
             raise ConfigError("detection.max_rois_per_window must be >= 1.")
 

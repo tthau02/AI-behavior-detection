@@ -402,19 +402,20 @@ class PoseBehaviorAnalyzer:
 
             strike_active = (
                 (partner_contact and max_wrist_speed >= 0.25)
+                or (partner_contact and overlapping_partner and (max_wrist_speed >= 0.15 or box_speed >= 0.18))
                 or (wrist_toward_partner and max_wrist_speed >= 0.70)
                 or mutual_clash
                 or (overlapping_partner and box_speed >= 0.28 and max_wrist_speed == 0.0)
             )
             ts_curr = state.history[-1][0]
             if strike_active:
-                if (ts_curr - state.last_strike_ts) <= 1.2:
+                if (ts_curr - state.last_strike_ts) <= 2.0:
                     state.strike_streak += 1
                 else:
                     state.strike_streak = 1
                 state.last_strike_ts = ts_curr
             else:
-                if (ts_curr - state.last_strike_ts) > 1.2:
+                if (ts_curr - state.last_strike_ts) > 2.0:
                     state.strike_streak = 0
                 continue
 

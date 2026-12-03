@@ -125,6 +125,12 @@ realtime:
   smoothing_window: 3
   smoothing_method: prob_average
   min_consecutive_detections: 2
+  warning_zone_presence_sec: 0.0
+  warning_zone_interval_sec: 0.1
+  warning_zone_backfill_sec: 0.30
+  warning_zone_samples_per_cycle: 2
+  warning_zone_rearm_sec: 1.2
+  warning_zone_snapshot_zoom: 1.3
   event_cooldown_sec: 10.0
   alert_classes:
     - fighting

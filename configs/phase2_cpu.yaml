@@ -33,14 +33,16 @@ detection:
   detector_backend: yolo
   yolo_model: checkpoints/yolo11n-pose.pt
   person_conf_threshold: 0.30
-  person_iou_threshold: 0.45
+  person_iou_threshold: 0.60
+  pose_filter_enabled: true
+  pose_min_unverified_conf: 0.48
   device: cpu
-  tracker_high_thresh: 0.35
+  tracker_high_thresh: 0.30
   tracker_low_thresh: 0.10
-  tracker_match_iou: 0.30
+  tracker_match_iou: 0.25
   tracker_max_age: 30
-  interaction_expand_ratio: 0.25
-  interaction_distance_ratio: 0.60
+  interaction_expand_ratio: 0.30
+  interaction_distance_ratio: 0.85
   min_cluster_persons: 1
   max_rois_per_window: 2
   min_roi_size: 48
@@ -48,10 +50,13 @@ detection:
 realtime:
   device: cpu
   amp_enabled: false
-  confidence_threshold: 0.80
+  clip_duration_sec: 1.5
+  inference_interval_sec: 0.25
+  confidence_threshold: 0.55
   smoothing_window: 1
   min_consecutive_detections: 2
-  fighting_pose_min_model_score: 0.50
+  fighting_pose_min_model_score: 0.35
+  fighting_uncorroborated_min_model_score: 0.88
   shoplifting_confirmation_windows: 2
   shoplifting_reach_timeout_sec: 3.0
   shoplifting_evidence_timeout_sec: 4.0
@@ -61,15 +66,21 @@ realtime:
   shoplifting_pose_sample_interval_sec: 0.24
   shoplifting_pose_backfill_sec: 1.6
   shoplifting_pose_samples_per_cycle: 4
+  warning_zone_presence_sec: 0.0
+  warning_zone_interval_sec: 0.25
+  warning_zone_samples_per_cycle: 1
+  warning_zone_rearm_sec: 2.0
+  warning_zone_occlusion_grace_sec: 30.0
+  warning_zone_min_conf: 0.35
+  warning_zone_verifier_model: checkpoints/yolo11n.pt
+  warning_zone_verifier_min_conf: 0.25
   event_cooldown_sec: 6.0
   alert_classes:
     - fighting
-    - falling
-    - shoplifting
 
 acceleration:
-  backend: pytorch
-  onnx_path: checkpoints/exported/r3d18_behavior.onnx
+  backend: onnx_cpu
+  onnx_path: checkpoints/exported/multiclass_3cls_int8.onnx
   tensorrt_engine_path: checkpoints/exported/r3d18_behavior.engine
   fp16: false
   nvdec_enabled: false
